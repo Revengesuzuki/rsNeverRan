@@ -3,6 +3,8 @@
 #include <gtest/gtest.h>
 
 #include <cctype>
+#include <chrono>
+#include <thread>
 
 #include "buildsystem.h"
 #include "json.h"
@@ -453,6 +455,8 @@ TEST_P(Project, AChangedHeaderMakesTheBuildUnfinished) {
     ASSERT_TRUE(make());
     ASSERT_EQ(record(), 0);
     EXPECT_EQ(report(), 0) << text;
+    // make 3.81 on macOS compares whole seconds and would not see a faster change.
+    std::this_thread::sleep_for(std::chrono::milliseconds(1100));
     write("sub/h.h", "int one(); // changed\n");
     EXPECT_EQ(record(), 2);
     ASSERT_TRUE(make());
