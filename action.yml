@@ -30,9 +30,11 @@ runs:
       shell: bash
       run: |
         tool="$RUNNER_TEMP/rsneverran"
-        if [ ! -x "$tool/rsneverran" ]; then
-          cmake -S "$GITHUB_ACTION_PATH" -B "$tool" -DRSNR_TESTS=OFF -DCMAKE_BUILD_TYPE=Release > /dev/null
-          cmake --build "$tool" --parallel 4 > /dev/null
+        if [ ! -x "$tool/bin/rsneverran" ]; then
+          # Visual Studio puts programs into a directory per configuration. Name one for both.
+          cmake -S "$GITHUB_ACTION_PATH" -B "$tool" -DRSNR_TESTS=OFF -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_RUNTIME_OUTPUT_DIRECTORY="$tool/bin" -DCMAKE_RUNTIME_OUTPUT_DIRECTORY_RELEASE="$tool/bin" > /dev/null
+          cmake --build "$tool" --config Release --parallel 4 > /dev/null
         fi
     - name: Run rsNeverRan
       shell: bash
@@ -63,4 +65,4 @@ runs:
             echo "command must be record or report" >&2
             exit 2 ;;
         esac
-        "$RUNNER_TEMP/rsneverran/rsneverran" "${args[@]}"
+        "$RUNNER_TEMP/rsneverran/bin/rsneverran" "${args[@]}"
