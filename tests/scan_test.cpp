@@ -81,6 +81,27 @@ TEST_CASE() {}
     EXPECT_FALSE(f.tests[5].literalName);
 }
 
+TEST(Scan, ReadsDoctestDecorators) {
+    const auto f = scanText("x.cpp", "TEST_CASE(\"a * b\" * doctest::description(\"x, y\") * doctest::skip()) {}\nTEST_CASE_FIXTURE(F, \"f\") {}\nTEST_CASE_TEMPLATE_DEFINE(\"d\", T, id) {}\n");
+    ASSERT_EQ(f.tests.size(), 3u);
+    EXPECT_EQ(f.tests[0].fullName(), "a * b");
+    EXPECT_TRUE(f.tests[0].literalName);
+    EXPECT_TRUE(f.tests[0].switchedOff());
+    EXPECT_EQ(f.tests[1].fullName(), "f");
+    EXPECT_TRUE(f.tests[2].needsInstance());
+}
+
+TEST(Scan, PutsBoostCasesIntoTheirSuites) {
+    const auto f = scanText("x.cpp", "BOOST_AUTO_TEST_SUITE(a)\nBOOST_FIXTURE_TEST_SUITE(b, F)\nBOOST_AUTO_TEST_CASE(c, * utf::disabled()) {}\nBOOST_AUTO_TEST_SUITE_END()\n"
+                                     "BOOST_DATA_TEST_CASE_F(F, d, x ^ y, p, q) {}\nBOOST_AUTO_TEST_SUITE_END()\nBOOST_FIXTURE_TEST_CASE(e, F) {}\n");
+    ASSERT_EQ(f.tests.size(), 3u);
+    EXPECT_EQ(f.tests[0].fullName(), "a/b/c");
+    EXPECT_TRUE(f.tests[0].switchedOff());
+    EXPECT_EQ(f.tests[1].fullName(), "a/d");
+    EXPECT_EQ(f.tests[2].fullName(), "e");
+    EXPECT_EQ(f.tests[2].framework, Framework::BoostTest);
+}
+
 TEST(Scan, KeepsTheLiteralPartsOfAMacroMadeName) {
     const auto f = scanText("x.cpp", "TEST_CASE(\"read \" TYPE \" field\") {}\nTEST_CASE(NAME \"ab\") {}\n");
     ASSERT_EQ(f.tests.size(), 2u);

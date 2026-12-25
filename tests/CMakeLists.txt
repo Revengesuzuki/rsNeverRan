@@ -14,12 +14,38 @@ target_compile_definitions(rsnr_tests PRIVATE
   RSNR_CXX="${CMAKE_CXX_COMPILER}")
 add_dependencies(rsnr_tests rsneverran)
 
-# Catch2 is only needed by one group of tests. They fail, not skip, when CI
-# asks for them and it is missing.
-option(RSNR_REQUIRE_CATCH2 "Fail when Catch2 is not installed" OFF)
+# The test projects are built with Makefiles too, if there is a make for this compiler.
+if(MSVC)
+  set(RSNR_MAKEFILES "NMake Makefiles")
+  find_program(RSNR_MAKE NAMES nmake)
+elseif(WIN32)
+  set(RSNR_MAKEFILES "MinGW Makefiles")
+  find_program(RSNR_MAKE NAMES mingw32-make make)
+else()
+  set(RSNR_MAKEFILES "Unix Makefiles")
+  find_program(RSNR_MAKE NAMES make gmake)
+endif()
+
+# make, Catch2, doctest and (on Linux) Boost are only needed by one group of tests each. They fail,
+# not skip, when CI asks for them and one is missing.
+option(RSNR_REQUIRE_ALL "Fail when one of them is not installed" OFF)
+if(RSNR_MAKE OR RSNR_REQUIRE_ALL)
+  target_compile_definitions(rsnr_tests PRIVATE RSNR_MAKEFILES="${RSNR_MAKEFILES}")
+endif()
 find_package(Catch2 3 QUIET)
-if(Catch2_FOUND OR RSNR_REQUIRE_CATCH2)
+if(Catch2_FOUND OR RSNR_REQUIRE_ALL)
   target_compile_definitions(rsnr_tests PRIVATE RSNR_HAVE_CATCH2)
+endif()
+find_package(doctest QUIET)
+if(doctest_FOUND OR RSNR_REQUIRE_ALL)
+  target_compile_definitions(rsnr_tests PRIVATE RSNR_HAVE_DOCTEST)
+endif()
+if(POLICY CMP0167)
+  cmake_policy(SET CMP0167 NEW)
+endif()
+find_package(Boost QUIET)
+if(Boost_FOUND OR (RSNR_REQUIRE_ALL AND CMAKE_SYSTEM_NAME STREQUAL "Linux"))
+  target_compile_definitions(rsnr_tests PRIVATE RSNR_HAVE_BOOST)
 endif()
 
 gtest_discover_tests(rsnr_tests DISCOVERY_TIMEOUT 30)
