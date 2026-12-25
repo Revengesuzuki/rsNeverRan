@@ -41,9 +41,16 @@ Goal for the field test: at least 90% of the findings checked by hand are real.
 
 Result on 25 December: 30 projects, 65 builds, 84 findings, all real. The configurations were made for the trial, not taken from the projects' CI. Three rules changed because of it: files that another source includes follow that source, globs in CMake files that were never read count as a condition, and a test that CTest registers but cannot find means the build is unfinished.
 
-## Later, if there is time
+## State and next steps
 
-Makefile generators, Ninja Multi-Config, doctest, Boost.Test. Bazel and Meson are not planned.
+0.1.0 is out (25 December). 48 tests pass on Linux with GCC and Clang, with the sanitizers, and on macOS.
+
+1. Measure missed tests. The field test only checked what was reported. Take a test out of a project's CMake list, or make the linker drop it, and see if the tool notices.
+2. Repeat the field test with configurations copied from the projects' own CI files.
+3. Windows: `src/util.cpp` starts programs with fork and exec, and object files have other symbol names. Try it locally with a cross compiler before spending runner minutes.
+4. Makefile generators, if the first three leave time. Then Ninja Multi-Config, doctest and Boost.Test. Bazel and Meson are not planned.
+
+How the field test was run: clone a project, configure it with `-G Ninja` in two or three ways, build all of it, `record` each build, `report` them together, then check every reported file by hand with grep over the build files and `git log -S`. A build with one failing file gives no record, so check the build log first. Names and findings stay out of this repository.
 
 ## Small decisions
 
