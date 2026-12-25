@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "report.h"
+
+#include <gtest/gtest.h>
+
+#include "buildfiles.h"
+#include "temp_dir.h"
+
+using namespace rsnr;
+
+namespace {
+
+// Writes records by hand, so merging can be tested without a compiler.
+class Merge : public ::testing::Test {
+protected:
+    void SetUp() override { dir.write("t.cpp", source); }
+
+    fs::path record(const std::string& job, State state, const std::string& evidence = "why") {
+        Record r;
+        r.job = job;
+        r.hashes["t.cpp"] = textHash(source);
+        r.tests.push_back({"t.cpp", 2, "A.B", Framework::GoogleTest, state, evidence});
+        writeFile(dir.path() / (job + ".json"), r.toJson().dump());
+        return dir.path() / (job + ".json");
+    }
+    Report report(std::vector<fs::path> records, bool strict = false, fs::path allow = {}) {
+        return makeReport({dir.path(), std::move(records), std::move(allow), strict});
+    }
+
+    const std::string source = "#include <gtest/gtest.h>\nTEST(A, B) {}\n";
+    TempDir dir;
+};
+
+}  // namespace
+
+TEST_F(Merge, OneBuildThatRunsTheTestIsEnough) {
+    const auto r = report({record("linux", State::NotCompiled), record("mac", State::Runs)});
+    EXPECT_EQ(r.seen, 1u);
+    EXPECT_EQ(r.exitCode(), 0);
+}
+
+TEST_F(Merge, KeepsTheBuildThatGotFurthest) {
+    const auto r = report({record("linux", State::NotCompiled), record("mac", State::NotLinked, "lost")});
+    ASSERT_EQ(r.entries.size(), 1u);
+    EXPECT_EQ(r.entries[0].cause, Cause::NotLinked);
+    EXPECT_EQ(r.entries[0].why, "lost (mac)");
+    EXPECT_EQ(r.exitCode(), 1);
+}
+
+TEST_F(Merge, GuardedTestsFailOnlyWhenStrict) {
+    const auto rec = record("linux", State::CompiledOut);
+    EXPECT_EQ(report({rec}).exitCode(), 0);
+    EXPECT_EQ(report({rec}, true).exitCode(), 1);
+}
+
+TEST_F(Merge, DisabledTestsNeverFail) {
+    EXPECT_EQ(report({record("linux", State::Off)}, true).exitCode(), 0);
+}
+
+TEST_F(Merge, UnclearIsNotAPass) {
+    const auto r = report({record("linux", State::Unclear)});
+    EXPECT_EQ(r.exitCode(), 2);
+    EXPECT_EQ(asText(r, false).find("Every test"), std::string::npos);
+}
+
+TEST_F(Merge, RefusesRecordsOfOtherSources) {
+    const auto rec = record("linux", State::Runs);
+    dir.write("t.cpp", source + "// changed\n");
+    EXPECT_THROW(report({rec}), CannotCheck);
+}
+
+TEST_F(Merge, RefusesFilesThatAreNotRecords) {
+    dir.write("x.json", "[]");
+    EXPECT_THROW(report({dir.path() / "x.json"}), CannotCheck);
+    dir.write("y.json", "{");
+    EXPECT_THROW(report({dir.path() / "y.json"}), CannotCheck);
+    EXPECT_THROW(report({dir.path() / "none.json"}), CannotCheck);
+}
+
+TEST_F(Merge, AllowFileNeedsReasonsAndReportsStaleLines) {
+    const auto rec = record("linux", State::NotCompiled);
+    dir.write("allow", "# comment\nt.cpp A.*  # runs by hand\ngone.cpp  # old\n");
+    const auto r = report({rec}, false, dir.path() / "allow");
+    EXPECT_EQ(r.allowed, 1u);
+    EXPECT_EQ(r.exitCode(), 0);
+    ASSERT_EQ(r.notes.size(), 1u);
+    EXPECT_NE(r.notes[0].find("allow:3"), std::string::npos);
+    dir.write("allow", "t.cpp\n");
+    EXPECT_THROW(report({rec}, false, dir.path() / "allow"), CannotCheck);
+}
+
+TEST_F(Merge, AnnotationsEscapeWorkflowCommands) {
+    const auto r = report({record("linux", State::NotLinked, "50%\n::error::x")});
+    EXPECT_EQ(asAnnotations(r), "::error file=t.cpp,line=2,title=1 test not in any recorded build::Compiled, but missing from the test binary: 50%25%0A::error::x\n");
+}
+
+TEST(BuildFiles, RanksMentions) {
+    TempDir d;
+    d.write("CMakeLists.txt", "add_executable(t\n  # old_test.cpp\n  a_test.cpp)\nif(WIN32)\n  add_test(win_test)\nelse()\n  x(\"#\" nix_test.cpp)\nendif()\n");
+    d.write("BUILD.bazel", "srcs = [\"bazel_test.cpp\", \"old_test.cpp\"]\n");
+    d.write("scripts/run.sh", "g++ script_test.cpp\n");
+    const BuildFiles b(d.path(), {});
+    EXPECT_EQ(b.find("t/none_test.cpp").kind, Mention::Kind::Nowhere);
+    EXPECT_EQ(b.find("t/a_test.cpp").where, "CMakeLists.txt:3");
+    EXPECT_EQ(b.find("t/win_test.cpp").condition, "if(WIN32)");
+    EXPECT_EQ(b.find("t/nix_test.cpp").condition, "else of if(WIN32)");
+    EXPECT_EQ(b.find("t/bazel_test.cpp").kind, Mention::Kind::OtherBuildSystem);
+    EXPECT_EQ(b.find("t/old_test.cpp").kind, Mention::Kind::OtherBuildSystem);
+    EXPECT_EQ(b.find("t/script_test.cpp").kind, Mention::Kind::OtherBuildSystem);
+}
+
+TEST(BuildFiles, NoticesCommentedOutFiles) {
+    TempDir d;
+    d.write("CMakeLists.txt", "set(T\n  # \"db/old_test.cpp\"\n  #other_test\n)\n");
+    const BuildFiles b(d.path(), {});
+    EXPECT_EQ(b.find("db/old_test.cpp").kind, Mention::Kind::Commented);
+    EXPECT_EQ(b.find("db/old_test.cpp").where, "CMakeLists.txt:2");
+    EXPECT_EQ(b.find("db/other_test.cpp").kind, Mention::Kind::Commented);
+}
