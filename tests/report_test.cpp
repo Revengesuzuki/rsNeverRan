@@ -200,3 +200,13 @@ TEST(BuildFiles, GlobsForToolsCompileNothing) {
     d.write("more.cmake", "if(MORE)\n  file(GLOB_RECURSE TESTS t/*.cpp)\n  add_custom_target(fmt COMMAND f ${TESTS})\n  my_tests(${TESTS})\nendif()\n");
     EXPECT_EQ(BuildFiles(d.path(), {}).find("t/a_test.cpp").where, "more.cmake:2");
 }
+
+TEST(BuildFiles, FindsNamesPutTogetherFromAList) {
+    TempDir d;
+    d.write("CMakeLists.txt", "set(ALL db net)\nif(NEW)\n  list(APPEND ALL module)\nendif()\nmessage(old)\nforeach(n ${ALL})\n  add_executable(${n}_t ${n}.test.cpp)\nendforeach()\n");
+    const BuildFiles b(d.path(), {});
+    EXPECT_EQ(b.find("module.test.cpp").condition, "if(NEW)");
+    EXPECT_EQ(b.find("db.test.cpp").where, "CMakeLists.txt:1");
+    EXPECT_EQ(b.find("old.test.cpp").kind, Mention::Kind::Nowhere);
+    EXPECT_EQ(b.find("db.cpp").kind, Mention::Kind::Nowhere);
+}

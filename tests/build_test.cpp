@@ -150,6 +150,50 @@ TEST_F(Project, LinkerLossIsSeenInUnnamedNamespacesAndForParameters) {
     EXPECT_EQ(causes, (Causes{{"P.Lost", "not-linked"}, {"Unnamed.Lost", "not-linked"}})) << text;
 }
 
+TEST_F(Project, AnEmptyCTestListIsNotAPass) {
+    cmakeLists("add_executable(t t.cpp)\ntarget_link_libraries(t GTest::gtest_main)\n");
+    write("t.cpp", gtest("TEST(A, B) {}\nTEST(A, DISABLED_C) {}\n"));
+    ASSERT_TRUE(configure());
+    ASSERT_TRUE(make());
+    ASSERT_EQ(record(), 0);
+    EXPECT_EQ(report(), 2);
+    EXPECT_EQ(causes, (Causes{{"A.B", "unclear"}, {"A.DISABLED_C", "switched-off"}})) << text;
+    ASSERT_EQ(record("b", {"--direct", "t"}), 0);
+    EXPECT_EQ(report(), 0) << text;
+    write("CMakeLists.txt", "cmake_minimum_required(VERSION 3.20)\nproject(p CXX)\nset(CMAKE_CXX_STANDARD 17)\nfind_package(GTest REQUIRED)\nadd_executable(t t.cpp)\ntarget_link_libraries(t GTest::gtest_main)\n");
+    fs::remove_all(dir.path() / "b");
+    ASSERT_TRUE(configure());
+    ASSERT_TRUE(make());
+    ASSERT_EQ(record(), 0);
+    EXPECT_EQ(report(), 0) << "a project without CTest starts its tests itself: " << text;
+}
+
+TEST_F(Project, CTestSwitchedOnInASubdirectoryIsFound) {
+    write("CMakeLists.txt", "cmake_minimum_required(VERSION 3.20)\nproject(p CXX)\nset(CMAKE_CXX_STANDARD 17)\nfind_package(GTest REQUIRED)\nadd_subdirectory(tests)\n");
+    write("tests/CMakeLists.txt", "enable_testing()\nadd_executable(t t.cpp)\ntarget_link_libraries(t GTest::gtest_main)\nadd_test(NAME t COMMAND t)\n"
+                                  "add_executable(u u.cpp)\ntarget_link_libraries(u GTest::gtest_main)\n");
+    write("tests/t.cpp", gtest("TEST(A, B) {}\n"));
+    write("tests/u.cpp", gtest("TEST(A, Forgotten) {}\n"));
+    ASSERT_TRUE(configure());
+    ASSERT_TRUE(make());
+    ASSERT_EQ(record(), 0);
+    EXPECT_EQ(report(), 1);
+    EXPECT_EQ(causes, (Causes{{"A.Forgotten", "not-in-ctest"}})) << text;
+    EXPECT_NE(text.find("CTest is switched on in tests"), std::string::npos) << text;
+}
+
+TEST_F(Project, ProgramsWithAVersionAreStartedThroughALink) {
+    cmakeLists("add_executable(t t.cpp)\ntarget_link_libraries(t GTest::gtest_main)\nset_target_properties(t PROPERTIES VERSION 1.2)\nadd_test(NAME t COMMAND t)\n"
+               "add_executable(u u.cpp)\ntarget_link_libraries(u GTest::gtest_main)\nset_target_properties(u PROPERTIES VERSION 1.2)\n");
+    write("t.cpp", gtest("TEST(A, B) {}\n"));
+    write("u.cpp", gtest("TEST(A, Forgotten) {}\n"));
+    ASSERT_TRUE(configure());
+    ASSERT_TRUE(make());
+    ASSERT_EQ(record(), 0);
+    EXPECT_EQ(report(), 1) << text;
+    EXPECT_EQ(causes, (Causes{{"A.Forgotten", "not-in-ctest"}}));
+}
+
 TEST_F(Project, CTestFilterLeavesTestsOut) {
     cmakeLists("add_executable(t t.cpp)\ntarget_link_libraries(t GTest::gtest_main)\ngtest_discover_tests(t TEST_FILTER Fast.*)\nadd_test(NAME w COMMAND ${CMAKE_COMMAND} -E env A=1 $<TARGET_FILE:t> --gtest_filter=Wrapped.*)\n");
     write("t.cpp", gtest("TEST(Fast, A) {}\nTEST(Slow, A) {}\nTEST(Wrapped, A) {}\n"));
@@ -207,6 +251,22 @@ TEST_F(Project, UnfinishedBuildGivesNoRecord) {
     ASSERT_TRUE(make());
     EXPECT_EQ(record(), 0);
     write("t.cpp", gtest("TEST(T, T) {}\nTEST(T, New) {}\n"));
+    EXPECT_EQ(record(), 2) << "source changed after the build";
+}
+
+TEST_F(Project, ExternalProjectsThatAlwaysUpdateAreNoUnfinishedBuild) {
+    cmakeLists("include(ExternalProject)\nExternalProject_Add(x SOURCE_DIR ${CMAKE_SOURCE_DIR}/x DOWNLOAD_COMMAND \"\" UPDATE_COMMAND ${CMAKE_COMMAND} -E true CONFIGURE_COMMAND \"\" BUILD_COMMAND \"\" INSTALL_COMMAND \"\")\n"
+               "add_executable(t t.cpp)\nadd_dependencies(t x)\nset_property(TARGET t PROPERTY LINK_DEPENDS ${CMAKE_BINARY_DIR}/x-prefix/src/x-stamp/x-install)\n"
+               "target_link_libraries(t GTest::gtest_main)\nadd_test(NAME t COMMAND t)\n");
+    write("x/file", "");
+    write("t.cpp", gtest("TEST(A, B) {}\n"));
+    ASSERT_TRUE(configure());
+    EXPECT_EQ(record(), 2) << "nothing built";
+    ASSERT_TRUE(make());
+    ASSERT_NE(run({"ninja", "-n"}, dir.path() / "b").out.find("Linking"), std::string::npos) << "the case this test is about";
+    EXPECT_EQ(record(), 0);
+    EXPECT_EQ(report(), 0) << text;
+    write("t.cpp", gtest("TEST(A, B) {}\nTEST(A, New) {}\n"));
     EXPECT_EQ(record(), 2) << "source changed after the build";
 }
 
@@ -298,6 +358,49 @@ TEST_F(Project, OtherGeneratorsAreRefused) {
     write("CMakeLists.txt", "cmake_minimum_required(VERSION 3.20)\nproject(p NONE)\n");
     ASSERT_EQ(run({RSNR_CMAKE, "-S", "src", "-B", "b", "-G", "Unix Makefiles"}, dir.path()).code, 0);
     EXPECT_EQ(record(), 2);
+}
+
+// Catch2 v2 is one header of 18,000 lines. This one answers the same questions in the same form.
+TEST_F(Project, Catch2VersionTwoFindsTestsByFileAndLine) {
+    cmakeLists("add_library(l STATIC lost.cpp)\nadd_executable(t t.cpp)\ntarget_link_libraries(t l)\nadd_test(NAME t COMMAND t)\n");
+    write("catch/catch.hpp", R"(#pragma once
+#include <cstdio>
+#include <cstring>
+#include <vector>
+struct Case { const char *name, *tags, *file; int line; };
+inline std::vector<Case>& cases() { static std::vector<Case> v; return v; }
+#define RSNR_JOIN2(a, b) a##b
+#define RSNR_JOIN(a, b) RSNR_JOIN2(a, b)
+#define TEST_CASE(n, tags) static void RSNR_JOIN(test, __LINE__)(); static int RSNR_JOIN(reg, __LINE__) = (cases().push_back({n, tags, __FILE__, __LINE__}), 0); static void RSNR_JOIN(test, __LINE__)()
+inline int answer(int c, char** v) {
+    bool names = false, list = false, high = false, hidden = false;
+    for (int i = 1; i < c; ++i) {
+        names |= !std::strcmp(v[i], "--list-test-names-only");
+        list |= !std::strcmp(v[i], "--list-tests");
+        high |= !std::strcmp(v[i], "high");
+        hidden |= !std::strcmp(v[i], "[.]");
+        if (!std::strcmp(v[i], "--reporter")) return 255;
+    }
+    int n = 0;
+    for (auto& t : cases()) {
+        if ((t.tags[0] == '[' && t.tags[1] == '.') != hidden) continue;
+        ++n;
+        if (names) std::printf("%s\n", t.name);
+        if (list) std::printf("  %s\n", t.name);
+        if (list && high) std::printf("    %.30s\n    %s:%d\n    (NO DESCRIPTION)\n", t.file, t.file + (std::strlen(t.file) > 30 ? 30 : std::strlen(t.file)), t.line);
+    }
+    if (list) std::printf("%d test cases\n", n);
+    return n;
+}
+)");
+    write("t.cpp", "#include \"catch/catch.hpp\"\nTEST_CASE(\"same\", \"\") {}\n#ifdef __cplusplus\nTEST_CASE(\"slow\", \"[.slow]\") {}\n#endif\nint main(int c, char** v) { return answer(c, v); }\n");
+    write("lost.cpp", "#include \"catch/catch.hpp\"\n\n\n\nTEST_CASE(\"same\", \"\") {}\n");
+    ASSERT_TRUE(configure());
+    ASSERT_TRUE(make());
+    ASSERT_EQ(record(), 0);
+    EXPECT_EQ(report(), 1) << text;
+    EXPECT_EQ(seen, 1);
+    EXPECT_EQ(causes, (Causes{{"slow", "switched-off"}, {"same", "not-linked"}})) << text;
 }
 
 #ifdef RSNR_HAVE_CATCH2
