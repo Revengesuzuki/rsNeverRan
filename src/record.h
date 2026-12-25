@@ -37,6 +37,7 @@ struct Record {
     bool usesCTest = false;
     std::vector<std::string> notes;
     std::vector<std::string> skippedDirs;
+    std::vector<std::string> cmakeFiles;        // CMake files of the project this build read
     std::map<std::string, std::string> hashes;  // test file -> text hash
     std::vector<RecordedTest> tests;
 

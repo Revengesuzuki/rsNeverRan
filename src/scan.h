@@ -21,6 +21,7 @@ struct SourceTest {
     std::string suite;  // GoogleTest only
     std::string name;   // Catch2: the test name with escapes resolved
     std::string tags;   // Catch2 only
+    std::string pattern;  // Catch2: name with * where a macro stands, if it has literal parts
     std::string guard;  // innermost #if around it, as "line:condition"
     bool literalName = true;  // false when the name is built by another macro
     Framework framework = Framework::Unknown;
@@ -44,6 +45,7 @@ struct ScanOptions {
     std::vector<std::string> exclude;  // directories relative to the root
     std::vector<std::string> include;  // keep these even if they look vendored
     fs::path skip;                     // a build directory inside the source tree
+    bool guessVendored = true;         // leave out third_party and the like, and submodules
 };
 
 struct SourceTree {
@@ -51,6 +53,11 @@ struct SourceTree {
     std::vector<std::string> skippedDirs;      // vendored code and submodules
     std::size_t testCount(Framework f) const;
 };
+
+// Files that include the given one, matched by path suffix.
+std::vector<std::string> includersOf(const SourceTree& tree, const std::string& file);
+
+bool wildcardMatch(std::string_view pattern, std::string_view text);  // * and ?
 
 SourceTree scanTree(const fs::path& root, const ScanOptions& options);
 

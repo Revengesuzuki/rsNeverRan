@@ -3,7 +3,9 @@
 
 #include <algorithm>
 #include <cctype>
-#include <set>
+#include <regex>
+
+#include "scan.h"
 
 namespace rsnr {
 namespace {
@@ -28,7 +30,7 @@ bool tokenChar(char c) { return std::isalnum(static_cast<unsigned char>(c)) || c
 
 }  // namespace
 
-BuildFiles::BuildFiles(const fs::path& root, const std::vector<std::string>& skippedDirs) {
+BuildFiles::BuildFiles(const fs::path& root, const std::vector<std::string>& skippedDirs, std::set<std::string> cmakeRead) : cmakeRead_(std::move(cmakeRead)) {
     const std::set<std::string> skip(skippedDirs.begin(), skippedDirs.end());
     for (auto it = fs::recursive_directory_iterator(root, fs::directory_options::skip_permission_denied); it != fs::recursive_directory_iterator(); ++it) {
         const auto rel = it->path().lexically_relative(root).generic_string();
@@ -48,6 +50,7 @@ BuildFiles::BuildFiles(const fs::path& root, const std::vector<std::string>& ski
 void BuildFiles::read(const std::string& rel, const std::string& text, bool cmake, bool list) {
     const bool hash = !endsWith(rel, ".vcxproj");
     std::vector<std::string> conditions;
+    std::vector<std::string> code, at;  // per line: text without comments, enclosing condition
     int number = 0;
     for (const auto& line : splitLines(text)) {
         ++number;
@@ -66,6 +69,10 @@ void BuildFiles::read(const std::string& rel, const std::string& text, bool cmak
             else if (word == "else" && !conditions.empty()) conditions.back() = "else of " + conditions.back();
             else if (word == "endif" && !conditions.empty()) conditions.pop_back();
         }
+        if (cmake) {
+            code.push_back(line.substr(0, comment));
+            at.push_back(conditions.empty() ? "" : conditions.back());
+        }
         for (std::size_t i = 0; i < line.size();) {
             if (!tokenChar(line[i])) { ++i; continue; }
             std::size_t e = i;
@@ -73,8 +80,40 @@ void BuildFiles::read(const std::string& rel, const std::string& text, bool cmak
             std::string tok = line.substr(i, e - i);
             tok.erase(0, tok.rfind('/') + 1);
             if (tok.size() >= 4)
-                tokens_.push_back({tok, rel + ":" + std::to_string(number), conditions.empty() ? "" : conditions.back(), i > comment, cmake, list});
+                tokens_.push_back({tok, rel + ":" + std::to_string(number), conditions.empty() ? "" : conditions.back(), i > comment ? trim(line) : "", i > comment, cmake, list});
             i = e;
+        }
+    }
+    if (cmake) readGlobs(rel, code, at);
+}
+
+void BuildFiles::readGlobs(const std::string& rel, const std::vector<std::string>& code, const std::vector<std::string>& conditions) {
+    static const std::regex start(R"(\b(file\s*\(\s*GLOB(_RECURSE)?|aux_source_directory\s*\()\s*(.*))", std::regex::icase);
+    const std::string dir = rel.find('/') == rel.npos ? "" : rel.substr(0, rel.rfind('/') + 1);
+    for (std::size_t n = 0; n < code.size(); ++n) {
+        std::smatch m;
+        if (!std::regex_search(code[n], m, start)) continue;
+        const bool aux = !m[1].str().empty() && std::tolower(static_cast<unsigned char>(m[1].str()[0])) == 'a';
+        std::string args = m[3];
+        for (std::size_t k = n + 1; args.find(')') == args.npos && k < code.size(); ++k) args += " " + code[k];
+        args.resize(std::min(args.size(), args.find(')')));
+        std::string word;
+        std::vector<std::string> words;
+        for (char c : args + " ") {
+            if (std::isspace(static_cast<unsigned char>(c)) || c == '"') { if (!word.empty()) words.push_back(word); word.clear(); }
+            else word += c;
+        }
+        for (std::size_t w = 0; w < words.size(); ++w) {
+            if (aux ? w != 0 : w == 0) continue;  // the output variable
+            std::string p = words[w];
+            if (aux) p += "/*";
+            if (p.find('*') == p.npos) continue;
+            static const std::regex root(R"(^\$\{(CMAKE_SOURCE_DIR|PROJECT_SOURCE_DIR|[A-Za-z0-9_]+_SOURCE_DIR)\}/)"), here(R"(^(\$\{CMAKE_CURRENT_(SOURCE|LIST)_DIR\}/|\./))"), var(R"(\$\{[^}]*\})");
+            if (std::regex_search(p, here)) p = dir + std::regex_replace(p, here, "");
+            else if (std::regex_search(p, root)) p = std::regex_replace(p, root, "");
+            else if (p[0] != '$' && p[0] != '/') p = dir + p;
+            p = std::regex_replace(p, var, "*");
+            globs_.push_back({p, m[2].matched, rel + ":" + std::to_string(n + 1), conditions[n]});
         }
     }
 }
@@ -92,7 +131,14 @@ Mention BuildFiles::find(const std::string& sourceFile) const {
         if (t.commented && t.list) continue;
         if (t.commented && !full && stem.find('_') == stem.npos) continue;
         const auto kind = t.commented ? Mention::Kind::Commented : t.cmake ? Mention::Kind::Conditional : Mention::Kind::OtherBuildSystem;
-        if (kind > best.kind) best = {kind, t.where, t.condition};
+        if (kind > best.kind) best = {kind, t.where, t.condition, t.line};
+    }
+    if (best.kind == Mention::Kind::Conditional) return best;
+    for (const auto& g : globs_) {
+        if (cmakeRead_.count(g.where.substr(0, g.where.rfind(':'))) && g.condition.empty()) continue;
+        // * must not cross a directory, except in GLOB_RECURSE.
+        const bool sameDepth = std::count(g.pattern.begin(), g.pattern.end(), '/') == std::count(sourceFile.begin(), sourceFile.end(), '/');
+        if ((sameDepth || g.recursive) && wildcardMatch(g.pattern, sourceFile)) return {Mention::Kind::Conditional, g.where, g.condition, ""};
     }
     return best;
 }

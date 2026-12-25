@@ -30,12 +30,6 @@ const CauseText& text(Cause c) {
 
 std::string plural(std::size_t n, const std::string& w) { return std::to_string(n) + " " + w + (n == 1 ? "" : "s"); }
 
-bool wildcard(std::string_view p, std::string_view s) {
-    if (p.empty()) return s.empty();
-    if (p[0] == '*') return wildcard(p.substr(1), s) || (!s.empty() && wildcard(p, s.substr(1)));
-    return !s.empty() && p[0] == s[0] && wildcard(p.substr(1), s.substr(1));
-}
-
 // Lines look like:  tests/slow_test.cc  # needs a GPU
 //              or:  tests/net_test.cc Net.Proxy*  # flaky on shared runners
 struct Allow {
@@ -43,6 +37,27 @@ struct Allow {
     int line = 0;
     bool used = false;
 };
+// How the build files reach a source file: by name, or through a file that includes it.
+struct Reach {
+    Mention mention;
+    std::string via;
+};
+Reach findReach(const BuildFiles& build, const SourceTree& tree, const std::string& file) {
+    Reach best{build.find(file), ""};
+    std::set<std::string> seen{file};
+    std::vector<std::string> level{file};
+    while (!level.empty() && best.mention.kind < Mention::Kind::OtherBuildSystem) {
+        std::vector<std::string> next;
+        for (const auto& f : level)
+            for (const auto& i : includersOf(tree, f)) {
+                if (!seen.insert(i).second) continue;
+                next.push_back(i);
+                if (const Mention m = build.find(i); m.kind > best.mention.kind) best = {m, i};
+            }
+        level = std::move(next);
+    }
+    return best;
+}
 std::vector<Allow> readAllowFile(const fs::path& p) {
     std::vector<Allow> v;
     int n = 0;
@@ -76,11 +91,19 @@ std::vector<Group> groups(const Report& r) {
     return g;
 }
 
-std::string verdict(const Report& r) {
+std::string basicVerdict(const Report& r) {
     const auto n = r.findings(), u = r.count(Cause::Unclear);
+    if (!r.seen && !r.allowed && !r.anyCompiled) return "None of the tests in the source is in a recorded build; were the tests built?";
     if (n) return plural(n, "test") + " not in any recorded build" + (u ? "; " + plural(u, "more test") + " could not be checked" : "");
     if (u) return "No finding, but " + plural(u, "test") + " could not be checked";
-    return "Every test that should be in a build is in one";
+    if (!r.entries.empty()) return "No failure; " + plural(r.entries.size(), "test") + " not in any recorded build for the reasons above";
+    return "Every test is in a recorded build";
+}
+
+std::string verdict(const Report& r) {
+    std::size_t other = 0;
+    for (const auto& [_, n] : r.outOfScope) other += n;
+    return basicVerdict(r) + (other ? ". Not checked: " + plural(other, "test macro") + " of other frameworks" : "");
 }
 
 std::string escapeAnnotation(std::string s) {
@@ -125,8 +148,9 @@ std::size_t Report::findings() const {
     return static_cast<std::size_t>(std::count_if(entries.begin(), entries.end(), [&](const Entry& e) { return isFinding(e.cause, strict); }));
 }
 int Report::exitCode() const {
+    if (!seen && !allowed && !anyCompiled) return 2;  // the tests were not built, or there are none
     if (findings()) return 1;
-    return count(Cause::Unclear) || inSource == 0 ? 2 : 0;
+    return count(Cause::Unclear) ? 2 : 0;
 }
 
 Report makeReport(const ReportOptions& options) {
@@ -166,7 +190,14 @@ Report makeReport(const ReportOptions& options) {
 
     std::vector<Allow> allow;
     if (!options.allowFile.empty()) allow = readAllowFile(options.allowFile);
-    const BuildFiles buildFiles(root, first.skippedDirs);
+    std::set<std::string> cmakeRead;
+    for (const auto& r : records) cmakeRead.insert(r.cmakeFiles.begin(), r.cmakeFiles.end());
+    const BuildFiles buildFiles(root, first.skippedDirs, std::move(cmakeRead));
+    ScanOptions same;  // the directories the records were made with
+    same.exclude = first.skippedDirs;
+    same.guessVendored = false;
+    const SourceTree tree = scanTree(root, same);
+    std::map<std::string, Reach> reach;
 
     std::map<std::pair<std::string, int>, RecordedTest> best;
     std::map<std::pair<std::string, int>, std::string> furthest;
@@ -186,8 +217,9 @@ Report makeReport(const ReportOptions& options) {
             continue;
         }
         ++out.inSource;
+        out.anyCompiled |= t.state < State::NotBuilt;
         if (t.state == State::Runs) { ++out.seen; continue; }
-        auto rule = std::find_if(allow.begin(), allow.end(), [&](const Allow& a) { return wildcard(a.file, t.file) && wildcard(a.name, t.name); });
+        auto rule = std::find_if(allow.begin(), allow.end(), [&](const Allow& a) { return wildcardMatch(a.file, t.file) && wildcardMatch(a.name, t.name); });
         if (rule != allow.end()) { rule->used = true; ++out.allowed; continue; }
 
         Entry e;
@@ -201,15 +233,21 @@ Report makeReport(const ReportOptions& options) {
             case State::CompiledOut: e.cause = Cause::CompiledOut; break;
             case State::NotBuilt: e.cause = Cause::NotBuilt; break;
             case State::NotCompiled: {
-                const Mention m = buildFiles.find(t.file);
+                auto known = reach.find(t.file);
+                if (known == reach.end()) known = reach.emplace(t.file, findReach(buildFiles, tree, t.file)).first;
+                const auto& [m, via] = known->second;
+                e.why = via.empty() ? m.where : "included by " + via + ", see " + m.where;
                 switch (m.kind) {
                     case Mention::Kind::Nowhere:
                         e.cause = Cause::NoBuildFile;
                         e.why = "no CMake, Bazel, Make, Meson or GN file names it";
                         break;
-                    case Mention::Kind::Commented: e.cause = Cause::CommentedOut; e.why = m.where; break;
-                    case Mention::Kind::OtherBuildSystem: e.cause = Cause::OtherBuildSystem; e.why = m.where; break;
-                    case Mention::Kind::Conditional: e.cause = Cause::ConditionFalse; e.why = m.where + (m.condition.empty() ? "" : " under " + m.condition); break;
+                    case Mention::Kind::Commented: e.cause = Cause::CommentedOut; e.why += "  " + m.line; break;
+                    case Mention::Kind::OtherBuildSystem: e.cause = Cause::OtherBuildSystem; break;
+                    case Mention::Kind::Conditional:
+                        e.cause = Cause::ConditionFalse;
+                        if (!m.condition.empty()) e.why += " under " + m.condition;
+                        break;
                 }
                 break;
             }

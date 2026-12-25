@@ -71,18 +71,6 @@ std::string noBackslash(std::string s) {
     return s;
 }
 
-bool globMatch(std::string_view pat, std::string_view s) {
-    std::size_t p = 0, i = 0, star = pat.npos, mark = 0;
-    while (i < s.size()) {
-        if (p < pat.size() && pat[p] == '*') { star = p++; mark = i; }
-        else if (p < pat.size() && (pat[p] == '?' || pat[p] == s[i])) { ++p; ++i; }
-        else if (star != pat.npos) { p = star + 1; i = ++mark; }
-        else return false;
-    }
-    while (p < pat.size() && pat[p] == '*') ++p;
-    return p == pat.size();
-}
-
 class Recorder {
 public:
     explicit Recorder(RecordOptions o) : opt_(std::move(o)) {}
@@ -101,6 +89,9 @@ public:
         r.system = system_;
         r.usesCTest = !ctest_.empty();
         r.skippedDirs = tree_.skippedDirs;
+        for (const auto& [_, in] : inputs({"build.ninja"}))
+            for (const auto& f : in)
+                if (auto rel = insideTree(f); endsWith(rel, "CMakeLists.txt") || endsWith(rel, ".cmake")) r.cmakeFiles.push_back(rel);
         for (const auto& [name, f] : tree_.files) {
             if (f.tests.empty()) continue;
             r.hashes[name] = f.hash;
@@ -123,6 +114,7 @@ private:
         if (generator != "Ninja") throw CannotCheck("this build uses the \"" + generator + "\" generator; only \"Ninja\" can be recorded");
         source_ = fs::canonical(opt_.source.empty() ? fs::path(cacheValue(cache, "CMAKE_HOME_DIRECTORY")) : opt_.source, ec);
         if (ec) throw CannotCheck("source directory not found");
+        named_ = cacheValue(cache, "CMAKE_CACHEFILE_DIR");
         ninja_ = cacheValue(cache, "CMAKE_MAKE_PROGRAM");
         cmake_ = cacheValue(cache, "CMAKE_COMMAND");
         ctestProgram_ = cacheValue(cache, "CMAKE_CTEST_COMMAND");
@@ -276,7 +268,7 @@ private:
     bool isProgram(const std::string& target) const {
         const fs::path p(target);
         std::error_code ec;
-        if (p.is_absolute() && startsWith(target, build_.string() + "/")) return false;
+        if (p.is_absolute() && (startsWith(target, build_.string() + "/") || startsWith(target, named_.string() + "/"))) return false;
         return p.extension() != ".cmake" && fs::is_regular_file(build_ / p, ec) && access((build_ / p).c_str(), X_OK) == 0;
     }
 
@@ -333,6 +325,9 @@ private:
                 if (name == "DISABLED") c.disabled = p["value"].boolean();
                 if (name == "ENVIRONMENT") for (const auto& e : p["value"].items()) c.env.push_back(e.string());
             }
+            // CTest leaves the command out when the program is missing. It fails on such a
+            // test itself, so this is a half-built tree and not a lost test.
+            if (c.command.empty() && !c.disabled) unfinished("CTest cannot find the program for its test " + t["name"].string());
             ctest_.push_back(std::move(c));
         }
     }
@@ -363,10 +358,12 @@ private:
     }
 
     void list(Binary& b) {
-        const std::string full = (build_ / b.path).string();
         std::vector<std::pair<const CTestEntry*, std::size_t>> starts;
-        for (const auto& c : ctest_)
-            if (auto at = findBinary(c, full)) starts.emplace_back(&c, *at);
+        for (const auto& c : ctest_) {
+            auto at = findBinary(c, (build_ / b.path).string());
+            if (!at) at = findBinary(c, (named_ / b.path).string());
+            if (at) starts.emplace_back(&c, *at);
+        }
         const CTestEntry* like = starts.empty() ? nullptr : starts.front().first;
 
         if (b.gtest) listGtest(b, like);
@@ -549,7 +546,12 @@ private:
         };
         if (auto it = notBuilt_.find(t.file); it != notBuilt_.end()) set(State::NotBuilt, "target object " + it->second + " was not built");
         if (!compiled_.count(t.file)) {
-            if (r.state == State::NotCompiled) r.evidence = "no target of this build reads the file";
+            if (r.state == State::NotCompiled) {
+                r.evidence = "no target of this build reads the file";
+                const auto& by = includedBy(t.file);
+                for (const auto& i : by) if (auto it = notBuilt_.find(i); it != notBuilt_.end()) set(State::NotBuilt, "included by " + i + ", but " + it->second + " was not built");
+                for (const auto& i : by) if (compiled_.count(i)) set(State::CompiledOut, i + " includes it, but not in this build");
+            }
             return r;
         }
 
@@ -599,6 +601,21 @@ private:
         return r;
     }
 
+    // Every file that includes this one, directly or through others.
+    const std::vector<std::string>& includedBy(const std::string& file) {
+        auto [it, isNew] = includers_.try_emplace(file);
+        if (!isNew) return it->second;
+        std::set<std::string> seen{file};
+        std::deque<std::string> todo{file};
+        while (!todo.empty()) {
+            const std::string f = todo.front();
+            todo.pop_front();
+            for (const auto& i : includersOf(tree_, f))
+                if (seen.insert(i).second) { it->second.push_back(i); todo.push_back(i); }
+        }
+        return it->second;
+    }
+
     std::string errorOf(const std::string& path) const {
         for (const auto& b : binaries_) if (b.path == path) return b.error;
         return "";
@@ -613,6 +630,7 @@ private:
             return g && t.parametrised() && listed == t.fullName();
         }
         if (listed == t.fullName()) return true;
+        if (!g && !t.pattern.empty() && wildcardMatch(t.pattern, listed)) return true;
         return !g && t.parametrised() && startsWith(listed, t.name + " - ");
     }
 
@@ -643,6 +661,7 @@ private:
     RecordOptions opt_;
     ScratchDir scratch_;
     fs::path build_, source_;
+    fs::path named_;  // the build directory as CMake wrote it, symlinks included
     std::string ninja_, cmake_, ctestProgram_, system_;
     SourceTree tree_;
     std::vector<CTestEntry> ctest_;
@@ -653,6 +672,7 @@ private:
     std::map<std::string, std::pair<std::string, bool>> library_;    // object -> library, is it static
     std::map<std::string, std::string> notBuilt_;                    // source file -> missing object
     std::map<std::string, std::string> pathCache_, bytes_;
+    std::map<std::string, std::vector<std::string>> includers_;
     std::set<std::string> compiled_;
     std::vector<std::string> notes_;
 };
@@ -688,7 +708,7 @@ bool gtestFilterMatches(const std::string& filter, const std::string& name) {
     auto any = [&](std::string_view list) {
         while (true) {
             auto c = list.find(':');
-            if (globMatch(list.substr(0, c), name)) return true;
+            if (wildcardMatch(list.substr(0, c), name)) return true;
             if (c == list.npos) return false;
             list.remove_prefix(c + 1);
         }
@@ -714,7 +734,9 @@ Json Record::toJson() const {
     j.set("job", job);
     j.set("system", system);
     j.set("ctest", usesCTest);
-    Json n = Json::array(), d = Json::array(), h = Json::object(), t = Json::array();
+    Json n = Json::array(), d = Json::array(), h = Json::object(), t = Json::array(), c = Json::array();
+    for (const auto& x : cmakeFiles) c.push(x);
+    j.set("cmake", std::move(c));
     for (const auto& x : notes) n.push(x);
     for (const auto& x : skippedDirs) d.push(x);
     for (const auto& [k, v] : hashes) h.set(k, v);
@@ -743,6 +765,7 @@ Record Record::fromJson(const Json& j, const std::string& where) {
     r.usesCTest = j["ctest"].boolean();
     for (const auto& x : j["notes"].items()) r.notes.push_back(x.string());
     for (const auto& x : j["skipped"].items()) r.skippedDirs.push_back(x.string());
+    for (const auto& x : j["cmake"].items()) r.cmakeFiles.push_back(x.string());
     for (const auto& [k, v] : j["files"].members()) r.hashes[k] = v.string();
     for (const auto& x : j["tests"].items()) {
         RecordedTest t;

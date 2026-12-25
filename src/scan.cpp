@@ -199,8 +199,9 @@ private:
             t.literalName = plain(t.suite) && plain(t.name);
         } else {
             auto n = static_cast<std::size_t>(c->second);
-            if (args.size() > n) t.literalName = unquote(args[n], t.name) && !t.name.empty();
+            if (args.size() > n) t.literalName = unquote(args[n], t.name, &t.pattern) && !t.name.empty();
             else t.literalName = false;
+            if (t.literalName || t.name.size() < 4) t.pattern.clear();
             if (args.size() > n + 1) unquote(args[n + 1], t.tags);
             if (startsWith(bare, "SCENARIO")) t.name = "Scenario: " + t.name;
         }
@@ -208,12 +209,13 @@ private:
     }
 
     // Joins adjacent literals. False if anything but literals is in there.
-    static bool unquote(const std::string& a, std::string& out) {
-        bool clean = true;
+    static bool unquote(const std::string& a, std::string& out, std::string* pattern = nullptr) {
+        bool clean = true, gap = false;
         std::size_t k = 0;
         while (k < a.size()) {
             if (std::isspace(static_cast<unsigned char>(a[k]))) { ++k; continue; }
-            if (a[k] != '"') { clean = false; ++k; continue; }
+            if (a[k] != '"') { clean = false; gap = true; ++k; continue; }
+            const std::size_t from = out.size();
             for (++k; k < a.size() && a[k] != '"'; ++k) {
                 if (a[k] != '\\' || k + 1 >= a.size()) { out += a[k]; continue; }
                 char e = a[++k];
@@ -223,7 +225,10 @@ private:
                 else { out += '\\'; out += e; clean = false; }
             }
             ++k;
+            if (pattern) *pattern += (gap ? "*" : "") + out.substr(from);
+            gap = false;
         }
+        if (pattern && gap) *pattern += '*';
         return clean;
     }
 
@@ -318,6 +323,33 @@ bool SourceTest::switchedOff() const {
     return tags.find("[.") != tags.npos || tags.find("[!benchmark]") != tags.npos || tags.find("[!hide]") != tags.npos;
 }
 
+bool wildcardMatch(std::string_view pat, std::string_view s) {
+    std::size_t p = 0, i = 0, star = pat.npos, mark = 0;
+    while (i < s.size()) {
+        if (p < pat.size() && pat[p] == '*') { star = p++; mark = i; }
+        else if (p < pat.size() && (pat[p] == '?' || pat[p] == s[i])) { ++p; ++i; }
+        else if (star != pat.npos) { p = star + 1; i = ++mark; }
+        else return false;
+    }
+    while (p < pat.size() && pat[p] == '*') ++p;
+    return p == pat.size();
+}
+
+std::vector<std::string> includersOf(const SourceTree& tree, const std::string& file) {
+    const std::string base = file.substr(file.rfind('/') + 1);
+    std::vector<std::string> v;
+    for (const auto& [name, f] : tree.files) {
+        if (name == file) continue;
+        for (const auto& inc : f.includes) {
+            if (!endsWith(inc, base)) continue;
+            std::string tail = inc;
+            while (startsWith(tail, "../") || startsWith(tail, "./")) tail.erase(0, tail.find('/') + 1);
+            if (file == tail || endsWith(file, "/" + tail)) { v.push_back(name); break; }
+        }
+    }
+    return v;
+}
+
 ScannedFile scanText(const std::string& file, std::string_view text) { return Scanner(file, text).go(); }
 
 std::size_t SourceTree::testCount(Framework f) const {
@@ -342,7 +374,7 @@ SourceTree scanTree(const fs::path& root, const ScanOptions& options) {
         }
         if (it->is_directory()) {
             const auto name = it->path().filename().string();
-            const bool foreign = modules.count(rel) || vendoredName(name);
+            const bool foreign = options.guessVendored && (modules.count(rel) || vendoredName(name));
             if (name == ".git" || it->path() == options.skip || fs::exists(it->path() / "CMakeCache.txt")) it.disable_recursion_pending();
             else if (drop.count(rel) || (foreign && !keep.count(rel))) {
                 tree.skippedDirs.push_back(rel);
@@ -361,7 +393,16 @@ SourceTree scanTree(const fs::path& root, const ScanOptions& options) {
     for (auto& [name, f] : tree.files) {
         if (f.tests.empty()) continue;
         bool own = false;
-        const auto found = graph.reach(name, own);
+        auto found = graph.reach(name, own);
+        if (found.empty() && !own) {  // a fragment without includes of its own
+            std::set<std::string> seen{name};
+            std::deque<std::string> todo{name};
+            while (!todo.empty() && found.empty()) {
+                for (const auto& i : includersOf(tree, todo.front()))
+                    if (seen.insert(i).second) { todo.push_back(i); found.merge(graph.reach(i, own)); }
+                todo.pop_front();
+            }
+        }
         for (auto& t : f.tests) {
             // A project that defines its own TEST() and never reaches a framework is not ours to judge.
             if (!t.suite.empty()) t.framework = found.count(Framework::GoogleTest) ? Framework::GoogleTest : Framework::Unknown;

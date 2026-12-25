@@ -25,6 +25,7 @@ struct Report {
     std::vector<std::string> jobs;
     std::vector<std::string> notes;
     std::vector<std::string> skippedDirs;
+    bool anyCompiled = false;  // some test file was compiled in some build
     std::size_t inSource = 0, seen = 0, allowed = 0;
     std::map<std::string, std::size_t> outOfScope;  // doctest and the like
     std::vector<Entry> entries;                     // everything not seen, sorted by file and line
