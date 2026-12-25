@@ -5,10 +5,11 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
-      macos:
-        description: Also run on macOS (expensive minutes)
-        type: boolean
-        default: false
+      system:
+        description: macOS and Windows minutes are expensive
+        type: choice
+        options: [linux, macos, windows, all]
+        default: linux
 
 permissions:
   contents: read
@@ -19,6 +20,7 @@ concurrency:
 
 jobs:
   test:
+    if: github.event_name == 'pull_request' || inputs.system == 'linux' || inputs.system == 'all'
     strategy:
       matrix:
         compiler: [g++, clang++]
@@ -41,7 +43,7 @@ jobs:
           retention-days: 1
 
   macos:
-    if: inputs.macos
+    if: inputs.system == 'macos' || inputs.system == 'all'
     runs-on: macos-15
     timeout-minutes: 8
     env:
@@ -53,6 +55,34 @@ jobs:
       - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DRSNR_REQUIRE_CATCH2=ON
       - run: cmake --build build
       - run: ctest --test-dir build --output-on-failure -j3
+      - uses: ./
+        with:
+          command: record
+      - uses: ./
+        with:
+          command: report
+
+  windows:
+    if: inputs.system == 'windows' || inputs.system == 'all'
+    runs-on: windows-2025
+    timeout-minutes: 15
+    env:
+      CMAKE_PREFIX_PATH: ${{ github.workspace }}/../deps
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build and test with Visual C++
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat"
+          git clone -q --depth 1 -b v1.15.2 https://github.com/google/googletest ../googletest || exit /b 1
+          git clone -q --depth 1 -b v3.7.1 https://github.com/catchorg/Catch2 ../catch2 || exit /b 1
+          cmake -S ../googletest -B ../gt -G Ninja -DCMAKE_CXX_COMPILER=cl -DCMAKE_BUILD_TYPE=Debug -Dgtest_force_shared_crt=ON -DBUILD_GMOCK=OFF -DCMAKE_INSTALL_PREFIX=%CMAKE_PREFIX_PATH% > nul || exit /b 1
+          cmake --build ../gt --target install > nul || exit /b 1
+          cmake -S ../catch2 -B ../c2 -G Ninja -DCMAKE_CXX_COMPILER=cl -DCMAKE_BUILD_TYPE=Debug -DCATCH_INSTALL_DOCS=OFF -DBUILD_TESTING=OFF -DCMAKE_INSTALL_PREFIX=%CMAKE_PREFIX_PATH% > nul || exit /b 1
+          cmake --build ../c2 --target install > nul || exit /b 1
+          cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=cl -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS="/EHsc /WX" -DRSNR_REQUIRE_CATCH2=ON || exit /b 1
+          cmake --build build || exit /b 1
+          ctest --test-dir build --output-on-failure -j4 || exit /b 1
       - uses: ./
         with:
           command: record
