@@ -173,8 +173,10 @@ private:
             }
 
         for (auto& r : readRules(read(name + "/build.make"))) {
+            // A link step depends on the makefile it is written in.
+            if (std::find(r.needs.begin(), r.needs.end(), name + "/build.make") == r.needs.end() || r.target.find("CMakeRelink.dir") != r.target.npos) continue;
             const auto kind = linkKind(name, r.recipe);
-            if (!kind || r.target.find("CMakeRelink.dir") != r.target.npos) continue;
+            if (!kind) continue;
             const std::string output = inBuild(r.target);
             auto& l = graph_.linked[output];
             l.kind = *kind;
@@ -192,10 +194,11 @@ private:
             if (what.find(" shared ") != what.npos) return Kind::SharedLibrary;
             return std::nullopt;  // "Linking CUDA device code"
         }
-        // RULE_MESSAGES may be off.
-        if (recipe.find("cmake_link_script") == recipe.npos || !fs::exists(dir_.path / target / "link.txt")) return std::nullopt;
+        // RULE_MESSAGES may be off. NMake has the linker call in the recipe, the others in link.txt.
         if (recipe.find("cmake_clean_target.cmake") != recipe.npos) return Kind::StaticLibrary;
-        const std::string script = read(target + "/link.txt");
+        if (recipe.find("cmake_link_script") == recipe.npos && recipe.find("vs_link_") == recipe.npos) return std::nullopt;  // POST_BUILD of a custom target
+        const std::string script = recipe + (fs::exists(dir_.path / target / "link.txt") ? read(target + "/link.txt") : "");
+        if (script.find("cmake_device_link") != script.npos && script.find("-dlink") != script.npos) return std::nullopt;
         for (const char* flag : {" -shared ", " -dynamiclib ", " -bundle ", " vs_link_dll "}) if (script.find(flag) != script.npos) return Kind::SharedLibrary;
         return Kind::Program;
     }
