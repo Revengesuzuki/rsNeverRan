@@ -40,12 +40,17 @@ private:
         bool recursive = false;
         std::string where, condition;
     };
+    struct Made {  // "${name}_test.cpp": a file name put together in CMake
+        std::string prefix, suffix;
+        std::string where;
+    };
     void readGlobs(const std::string& rel, const std::vector<std::string>& code, const std::vector<std::string>& conditions);
     void read(const std::string& rel, const std::string& text, bool cmake, bool list);
     bool aboutAnother(const Token& t, const std::string& sourceFile, bool full) const;
     fs::path root_;
     std::vector<Token> tokens_;
     std::vector<Glob> globs_;
+    std::vector<Made> made_;
     std::set<std::string> cmakeRead_, targets_;
     std::set<std::string> ownCommands_;  // functions and macros the project defines
 };

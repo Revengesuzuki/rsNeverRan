@@ -174,12 +174,16 @@ void BuildFiles::read(const std::string& rel, const std::string& text, bool cmak
                 std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
                 ownCommands_.insert(name);
             }
-            if (tok.size() >= 4 && !(list && plainList(rel) && !aloneOnLine(line, i, e)))
+            if (tok.size() >= (cmake && i < comment ? 1u : 4u) && !(list && plainList(rel) && !aloneOnLine(line, i, e)))
                 tokens_.push_back({tok, path, rel + ":" + std::to_string(number), conditions.empty() ? "" : conditions.back(), i > comment ? trim(line) : "", i > comment, cmake, list, i < command.size() ? command[i] : ""});
             i = e;
         }
     }
-    if (cmake) readGlobs(rel, code, at);
+    if (!cmake) return;
+    readGlobs(rel, code, at);
+    static const std::regex made(R"(([A-Za-z0-9_.+-]*)\$\{[A-Za-z0-9_]+\}([A-Za-z0-9_.+-]*\.(c|cc|cpp|cxx|c\+\+|C|cu|mm))(?![A-Za-z0-9_.]))");
+    for (std::size_t n = 0; n < code.size(); ++n)
+        for (std::sregex_iterator m(code[n].begin(), code[n].end(), made), end; m != end; ++m) made_.push_back({(*m)[1], (*m)[2], rel + ":" + std::to_string(n + 1)});
 }
 
 void BuildFiles::readGlobs(const std::string& rel, const std::vector<std::string>& code, const std::vector<std::string>& conditions) {
@@ -245,6 +249,15 @@ Mention BuildFiles::find(const std::string& sourceFile) const {
         if (kind > best.kind && !aboutAnother(t, sourceFile, full)) best = {kind, t.where, t.condition, t.line};
     }
     if (best.kind == Mention::Kind::Conditional) return best;
+    // "${name}_test.cpp" together with a list that has "db" in it means db_test.cpp.
+    static const std::set<std::string> lists{"set", "list", "foreach"};
+    for (const auto& m : made_) {
+        if (base.size() <= m.prefix.size() + m.suffix.size() || !startsWith(base, m.prefix) || !endsWith(base, m.suffix)) continue;
+        const std::string name = base.substr(m.prefix.size(), base.size() - m.prefix.size() - m.suffix.size());
+        if (aboutAnother({base, base, m.where, "", "", false, true, false, ""}, sourceFile, true)) continue;
+        for (const auto& t : tokens_)
+            if (t.cmake && !t.commented && t.path == name && (lists.count(t.command) || ownCommands_.count(t.command))) return {Mention::Kind::Conditional, t.where, t.condition, ""};
+    }
     for (const auto& g : globs_) {
         if (cmakeRead_.count(g.where.substr(0, g.where.rfind(':'))) && g.condition.empty()) continue;
         // * must not cross a directory, except in GLOB_RECURSE.
