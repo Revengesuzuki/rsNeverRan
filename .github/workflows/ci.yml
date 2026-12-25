@@ -1,0 +1,50 @@
+name: CI
+
+# Started by hand or by a pull request, to save runner minutes.
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    strategy:
+      matrix:
+        compiler: [g++, clang++]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -q && sudo apt-get install -y -q ninja-build libgtest-dev catch2
+      - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=${{ matrix.compiler }} -DCMAKE_CXX_FLAGS=-Werror -DRSNR_REQUIRE_CATCH2=ON
+      - run: cmake --build build
+      - run: ctest --test-dir build --output-on-failure -j4
+      - uses: ./
+        with:
+          command: record
+          job: ${{ matrix.compiler }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: record-${{ matrix.compiler == 'g++' && 'gcc' || 'clang' }}
+          path: rsneverran.json
+          retention-days: 1
+
+  never-ran:
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: records
+      - uses: ./
+        with:
+          command: report
+          records: records/*/rsneverran.json
