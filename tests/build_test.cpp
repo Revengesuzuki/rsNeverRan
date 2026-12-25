@@ -19,7 +19,10 @@ protected:
     static std::string gtest(const std::string& body) { return "#include <gtest/gtest.h>\n" + body; }
 
     bool configure(const std::string& build = "b", std::vector<std::string> extra = {}) {
-        std::vector<std::string> a{RSNR_CMAKE, "-S", "src", "-B", build, "-G", "Ninja", "-DCMAKE_CXX_COMPILER=" RSNR_CXX, "-DCMAKE_BUILD_TYPE=Debug"};
+        std::vector<std::string> a{RSNR_CMAKE, "-S", "src", "-B", build, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Debug"};
+#ifndef __APPLE__  // a bare compiler path loses the SDK there
+        a.push_back("-DCMAKE_CXX_COMPILER=" RSNR_CXX);
+#endif
         a.insert(a.end(), extra.begin(), extra.end());
         return run(a, dir.path()).code == 0;
     }
@@ -163,6 +166,18 @@ TEST_F(Project, TwoConfigurationsCoverEachOther) {
     EXPECT_EQ(report({"--strict", "b1.json", "b2.json"}), 0) << text;
 }
 
+TEST_F(Project, WorksThroughASymlink) {
+    cmakeLists("add_executable(t t.cpp)\ntarget_link_libraries(t GTest::gtest_main)\nadd_test(NAME t COMMAND t)\n");
+    write("t.cpp", gtest("TEST(A, B) {}\n"));
+    fs::create_directory(dir.path() / "real");
+    fs::create_directory_symlink(dir.path() / "real", dir.path() / "link");
+    ASSERT_TRUE(configure((dir.path() / "link/b").string()));
+    ASSERT_TRUE(make("link/b"));
+    ASSERT_NE(readFile(dir.path() / "real/b/CTestTestfile.cmake").find("/link/b/t"), std::string::npos);
+    ASSERT_EQ(run({RSNR_PROGRAM, "record", "--build", "link/b", "-o", "b.json"}, dir.path()).code, 0);
+    EXPECT_EQ(report(), 0) << text;
+}
+
 TEST_F(Project, UnfinishedBuildGivesNoRecord) {
     cmakeLists("add_library(l STATIC a.cpp)\ntarget_link_libraries(l GTest::gtest)\nadd_executable(t t.cpp)\ntarget_link_libraries(t l GTest::gtest_main)\nadd_test(NAME t COMMAND t)\n");
     write("a.cpp", gtest("TEST(A, A) {}\n"));
@@ -176,6 +191,20 @@ TEST_F(Project, UnfinishedBuildGivesNoRecord) {
     EXPECT_EQ(record(), 0);
     write("t.cpp", gtest("TEST(T, T) {}\nTEST(T, New) {}\n"));
     EXPECT_EQ(record(), 2) << "source changed after the build";
+}
+
+TEST_F(Project, TestTargetOutsideAllMustBeBuilt) {
+    for (const std::string how : {"add_test(NAME u COMMAND u)", "gtest_discover_tests(u)"}) {
+        cmakeLists("add_executable(u EXCLUDE_FROM_ALL u.cpp)\ntarget_link_libraries(u GTest::gtest_main)\n" + how + "\n");
+        write("u.cpp", gtest("TEST(A, B) {}\n"));
+        fs::remove_all(dir.path() / "b");
+        ASSERT_TRUE(configure());
+        ASSERT_TRUE(make());
+        EXPECT_EQ(record(), 2) << how;
+        ASSERT_TRUE(make("b", "u"));
+        ASSERT_EQ(record(), 0) << how;
+        EXPECT_EQ(report(), 0) << text;
+    }
 }
 
 TEST_F(Project, GlobbedProjectsAreCheckedToo) {
@@ -197,6 +226,21 @@ TEST_F(Project, BinaryThatCannotListIsNotAPass) {
     ASSERT_EQ(record(), 0);
     EXPECT_EQ(report(), 2);
     EXPECT_EQ(causes, (Causes{{"A.B", "unclear"}}));
+}
+
+TEST_F(Project, TestsInIncludedFilesFollowTheirIncluder) {
+    cmakeLists("add_executable(t t.cpp)\ntarget_link_libraries(t GTest::gtest_main)\nadd_test(NAME t COMMAND t)\nadd_executable(u EXCLUDE_FROM_ALL u.cpp)\ntarget_link_libraries(u GTest::gtest_main)\n");
+    write("t.cpp", gtest("#include \"in/used.ipp\"\n#ifdef MORE\n#include \"in/more.ipp\"\n#endif\n"));
+    write("u.cpp", gtest("#include \"in/later.ipp\"\n"));
+    write("in/used.ipp", "TEST(In, Used) {}\n");
+    write("in/more.ipp", "TEST(In, More) {}\n");
+    write("in/later.ipp", "TEST(In, Later) {}\n");
+    ASSERT_TRUE(configure());
+    ASSERT_TRUE(make());
+    ASSERT_EQ(record(), 0);
+    EXPECT_EQ(report(), 1);
+    EXPECT_EQ(causes, (Causes{{"In.More", "compiled-out"}, {"In.Later", "target-not-built"}}));
+    EXPECT_EQ(seen, 1);
 }
 
 TEST_F(Project, OtherGeneratorsAreRefused) {

@@ -3,6 +3,8 @@
 #include <cstdlib>
 #include <string>
 
+#include <unistd.h>
+
 #include "util.h"
 
 // A directory that removes itself, for tests that need real files.

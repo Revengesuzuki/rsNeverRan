@@ -3,6 +3,8 @@
 
 #include <gtest/gtest.h>
 
+#include <optional>
+
 #include "buildfiles.h"
 #include "temp_dir.h"
 
@@ -15,11 +17,12 @@ class Merge : public ::testing::Test {
 protected:
     void SetUp() override { dir.write("t.cpp", source); }
 
-    fs::path record(const std::string& job, State state, const std::string& evidence = "why") {
+    fs::path record(const std::string& job, State state, const std::string& evidence = "why", std::optional<State> second = {}) {
         Record r;
         r.job = job;
         r.hashes["t.cpp"] = textHash(source);
         r.tests.push_back({"t.cpp", 2, "A.B", Framework::GoogleTest, state, evidence});
+        if (second) r.tests.push_back({"t.cpp", 3, "A.C", Framework::GoogleTest, *second, evidence});
         writeFile(dir.path() / (job + ".json"), r.toJson().dump());
         return dir.path() / (job + ".json");
     }
@@ -27,7 +30,7 @@ protected:
         return makeReport({dir.path(), std::move(records), std::move(allow), strict});
     }
 
-    const std::string source = "#include <gtest/gtest.h>\nTEST(A, B) {}\n";
+    std::string source = "#include <gtest/gtest.h>\nTEST(A, B) {}\n";
     TempDir dir;
 };
 
@@ -48,19 +51,30 @@ TEST_F(Merge, KeepsTheBuildThatGotFurthest) {
 }
 
 TEST_F(Merge, GuardedTestsFailOnlyWhenStrict) {
-    const auto rec = record("linux", State::CompiledOut);
+    source += "TEST(A, C) {}\n";
+    dir.write("t.cpp", source);
+    const auto rec = record("linux", State::CompiledOut, "why", State::Runs);
     EXPECT_EQ(report({rec}).exitCode(), 0);
     EXPECT_EQ(report({rec}, true).exitCode(), 1);
 }
 
 TEST_F(Merge, DisabledTestsNeverFail) {
-    EXPECT_EQ(report({record("linux", State::Off)}, true).exitCode(), 0);
+    source += "TEST(A, C) {}\n";
+    dir.write("t.cpp", source);
+    EXPECT_EQ(report({record("linux", State::Off, "why", State::Runs)}, true).exitCode(), 0);
+}
+
+TEST_F(Merge, ABuildWithoutAnyTestIsNotAPass) {
+    dir.write("CMakeLists.txt", "if(BUILD_TESTING)\n  add_executable(t t.cpp)\nendif()\n");
+    const auto r = report({record("no-tests", State::NotCompiled)});
+    EXPECT_EQ(r.exitCode(), 2);
+    EXPECT_NE(asText(r, false).find("were the tests built?"), std::string::npos);
 }
 
 TEST_F(Merge, UnclearIsNotAPass) {
     const auto r = report({record("linux", State::Unclear)});
     EXPECT_EQ(r.exitCode(), 2);
-    EXPECT_EQ(asText(r, false).find("Every test"), std::string::npos);
+    EXPECT_EQ(asText(r, false).find("Every test is"), std::string::npos);
 }
 
 TEST_F(Merge, RefusesRecordsOfOtherSources) {
@@ -94,6 +108,18 @@ TEST_F(Merge, AnnotationsEscapeWorkflowCommands) {
     EXPECT_EQ(asAnnotations(r), "::error file=t.cpp,line=2,title=1 test not in any recorded build::Compiled, but missing from the test binary: 50%25%0A::error::x\n");
 }
 
+TEST_F(Merge, FileIncludedByAnotherSourceFollowsThatFile) {
+    dir.write("all.cpp", "#include \"t.cpp\"\n");
+    const auto rec = record("linux", State::NotCompiled);
+    EXPECT_EQ(report({rec}).entries.at(0).cause, Cause::NoBuildFile);
+    dir.write("CMakeLists.txt", "if(DATA)\n  add_executable(x all.cpp)\nendif()\n");
+    const auto r = report({rec});
+    EXPECT_EQ(r.entries.at(0).cause, Cause::ConditionFalse);
+    EXPECT_EQ(r.entries.at(0).why, "included by all.cpp, see CMakeLists.txt:2 under if(DATA)");
+    dir.write("CMakeLists.txt", "# add_executable(x all.cpp)\n");
+    EXPECT_EQ(report({rec}).entries.at(0).cause, Cause::CommentedOut);
+}
+
 TEST(BuildFiles, RanksMentions) {
     TempDir d;
     d.write("CMakeLists.txt", "add_executable(t\n  # old_test.cpp\n  a_test.cpp)\nif(WIN32)\n  add_test(win_test)\nelse()\n  x(\"#\" nix_test.cpp)\nendif()\n");
@@ -109,11 +135,25 @@ TEST(BuildFiles, RanksMentions) {
     EXPECT_EQ(b.find("t/script_test.cpp").kind, Mention::Kind::OtherBuildSystem);
 }
 
+TEST(BuildFiles, GlobsCountOnlyWhereCMakeNeverLooked) {
+    TempDir d;
+    d.write("CMakeLists.txt", "file(GLOB FMT\n  t/*.cpp)\nif(DATA)\n  add_subdirectory(data)\nendif()\n");
+    d.write("data/CMakeLists.txt", "file(GLOB S \"${CMAKE_CURRENT_SOURCE_DIR}/*.cpp\" cases/*.cc)\nfile(GLOB_RECURSE R deep/*.cpp)\naux_source_directory(aux A)\n");
+    const BuildFiles b(d.path(), {}, {"CMakeLists.txt"});
+    EXPECT_EQ(b.find("t/a.cpp").kind, Mention::Kind::Nowhere);
+    EXPECT_EQ(b.find("data/a.cpp").where, "data/CMakeLists.txt:1");
+    EXPECT_EQ(b.find("data/cases/a.cc").kind, Mention::Kind::Conditional);
+    EXPECT_EQ(b.find("data/other/a.cpp").kind, Mention::Kind::Nowhere);
+    EXPECT_EQ(b.find("data/deep/x/y/a.cpp").where, "data/CMakeLists.txt:2");
+    EXPECT_EQ(b.find("data/aux/a.cpp").where, "data/CMakeLists.txt:3");
+}
+
 TEST(BuildFiles, NoticesCommentedOutFiles) {
     TempDir d;
     d.write("CMakeLists.txt", "set(T\n  # \"db/old_test.cpp\"\n  #other_test\n)\n");
     const BuildFiles b(d.path(), {});
     EXPECT_EQ(b.find("db/old_test.cpp").kind, Mention::Kind::Commented);
     EXPECT_EQ(b.find("db/old_test.cpp").where, "CMakeLists.txt:2");
+    EXPECT_EQ(b.find("db/old_test.cpp").line, "# \"db/old_test.cpp\"");
     EXPECT_EQ(b.find("db/other_test.cpp").kind, Mention::Kind::Commented);
 }

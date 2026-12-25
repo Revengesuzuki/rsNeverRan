@@ -81,6 +81,15 @@ TEST_CASE() {}
     EXPECT_FALSE(f.tests[5].literalName);
 }
 
+TEST(Scan, KeepsTheLiteralPartsOfAMacroMadeName) {
+    const auto f = scanText("x.cpp", "TEST_CASE(\"read \" TYPE \" field\") {}\nTEST_CASE(NAME \"ab\") {}\n");
+    ASSERT_EQ(f.tests.size(), 2u);
+    EXPECT_EQ(f.tests[0].pattern, "read * field");
+    EXPECT_TRUE(wildcardMatch(f.tests[0].pattern, "read int32 field"));
+    EXPECT_FALSE(wildcardMatch(f.tests[0].pattern, "write int32 field"));
+    EXPECT_EQ(f.tests[1].pattern, "") << "too short to tell tests apart";
+}
+
 TEST(Scan, KnowsNamesBuiltByMacros) {
     const auto f = scanText("x.cpp", "TEST(SUITE(x), Name) {}\nTEST(DISABLED_A, B) {}\n");
     ASSERT_EQ(f.tests.size(), 2u);
