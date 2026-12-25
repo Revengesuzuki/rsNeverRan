@@ -2,6 +2,9 @@
 // Starting programs works differently on Windows, so its edges are tested here.
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <cstdlib>
+
 #include "temp_dir.h"
 #include "util.h"
 
