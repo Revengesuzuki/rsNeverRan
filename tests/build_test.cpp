@@ -507,13 +507,16 @@ TEST_P(SeveralConfigurations, AreRecordedOneAtATime) {
     EXPECT_EQ(report({"--strict", "b.json"}), 0) << text;
 }
 
+static std::vector<std::string> generators() {
+    std::vector<std::string> v{"Ninja", "Ninja Multi-Config"};
+#ifdef RSNR_MAKEFILES
+    v.push_back(RSNR_MAKEFILES);
+#endif
+    return v;
+}
 INSTANTIATE_TEST_SUITE_P(With, OneGenerator, ::testing::Values("Ninja"));
 INSTANTIATE_TEST_SUITE_P(With, SeveralConfigurations, ::testing::Values("Ninja Multi-Config"));
-INSTANTIATE_TEST_SUITE_P(With, Project, ::testing::Values("Ninja", "Ninja Multi-Config"
-#ifdef RSNR_MAKEFILES
-                                                          , RSNR_MAKEFILES
-#endif
-                                                          ), [](const auto& i) {
+INSTANTIATE_TEST_SUITE_P(With, Project, ::testing::ValuesIn(generators()), [](const auto& i) {
     std::string name;
     for (char c : i.param) if (std::isalnum(static_cast<unsigned char>(c))) name += c;
     return name;
