@@ -62,7 +62,6 @@ protected:
 };
 using Causes = std::map<std::string, std::string>;
 class SeveralConfigurations : public Project {};
-class OneGenerator : public Project {};  // for what takes long to compile
 
 }  // namespace
 
@@ -465,7 +464,8 @@ TEST_P(Project, AChangedHeaderMakesTheBuildUnfinished) {
 TEST_P(Project, QuietMakefilesAndSharedLibrariesAreUnderstood) {
     cmakeLists("set_property(GLOBAL PROPERTY RULE_MESSAGES OFF)\nset(CMAKE_WINDOWS_EXPORT_ALL_SYMBOLS ON)\n"
                "add_library(l STATIC lost.cpp)\ntarget_link_libraries(l GTest::gtest)\nadd_library(s SHARED s.cpp)\nadd_library(o OBJECT o.cpp)\ntarget_link_libraries(o GTest::gtest)\n"
-               "add_executable(t t.cpp $<TARGET_OBJECTS:o>)\ntarget_link_libraries(t s l GTest::gtest_main)\nadd_test(NAME t COMMAND t)\n");
+               "add_executable(t t.cpp $<TARGET_OBJECTS:o>)\ntarget_link_libraries(t s l GTest::gtest_main)\nadd_test(NAME t COMMAND t)\n"
+               "add_custom_target(util ALL)\nadd_custom_command(TARGET util POST_BUILD COMMAND ${CMAKE_COMMAND} -E true)\n");
     write("s.cpp", "int s() { return 1; }\n");
     write("lost.cpp", gtest("TEST(Lost, A) {}\n"));
     write("o.cpp", gtest("TEST(Object, A) {}\n"));
@@ -493,7 +493,8 @@ TEST_P(Project, HeadersThatCMakeLooksForItselfAreEnough) {
 TEST_P(SeveralConfigurations, AreRecordedOneAtATime) {
     cmakeLists("add_executable(t t.cpp)\ntarget_link_libraries(t GTest::gtest_main)\nadd_test(NAME t COMMAND t)\n");
     write("t.cpp", gtest("TEST(A, B) {}\n#ifdef NDEBUG\nTEST(A, OnlyInRelease) {}\n#endif\n"));
-    ASSERT_TRUE(configure());
+    // Visual C++ links GoogleTest's debug build only to programs with the same runtime.
+    ASSERT_TRUE(configure("b", {"-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDebugDLL"}));
     EXPECT_EQ(record(), 2) << "nothing built";
     ASSERT_TRUE(make());
     ASSERT_EQ(record(), 0) << "only one has been built";
@@ -514,7 +515,6 @@ static std::vector<std::string> generators() {
 #endif
     return v;
 }
-INSTANTIATE_TEST_SUITE_P(With, OneGenerator, ::testing::Values("Ninja"));
 INSTANTIATE_TEST_SUITE_P(With, SeveralConfigurations, ::testing::Values("Ninja Multi-Config"));
 INSTANTIATE_TEST_SUITE_P(With, Project, ::testing::ValuesIn(generators()), [](const auto& i) {
     std::string name;
@@ -562,6 +562,8 @@ target_link_libraries(app product)
 #endif
 
 #ifdef RSNR_HAVE_BOOST
+class OneGenerator : public Project {};  // it takes long to compile
+INSTANTIATE_TEST_SUITE_P(With, OneGenerator, ::testing::Values("Ninja"));
 TEST_P(OneGenerator, BoostTest) {
     cmakeLists(R"(
 add_library(lib STATIC lost.cpp)
