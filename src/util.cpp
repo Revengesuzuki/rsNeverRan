@@ -99,10 +99,11 @@ std::string relativeInside(const fs::path& p, const fs::path& root) {
     // C:\Src and c:\src are the same place, but lexically_relative does not know that.
     const std::string whole = full.generic_string(), base = root.generic_string() + "/";
     return startsWith(foldCase(whole), foldCase(base)) ? whole.substr(base.size()) : "";
-#endif
+#else
     std::string rel = full.lexically_relative(root).generic_string();
     if (rel.empty() || rel == "." || rel == ".." || startsWith(rel, "../")) return "";
     return rel;
+#endif
 }
 
 }  // namespace rsnr
