@@ -4,6 +4,11 @@ name: CI
 on:
   pull_request:
   workflow_dispatch:
+    inputs:
+      macos:
+        description: Also run on macOS (expensive minutes)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -35,6 +40,26 @@ jobs:
           path: rsneverran.json
           retention-days: 1
 
+  macos:
+    if: inputs.macos
+    runs-on: macos-15
+    timeout-minutes: 8
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALL_CLEANUP: 1
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install -q ninja googletest catch2
+      - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DRSNR_REQUIRE_CATCH2=ON
+      - run: cmake --build build
+      - run: ctest --test-dir build --output-on-failure -j3
+      - uses: ./
+        with:
+          command: record
+      - uses: ./
+        with:
+          command: report
+
   never-ran:
     needs: test
     runs-on: ubuntu-24.04
@@ -44,7 +69,8 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: records
-      - uses: ./
+      # By name, the way other repositories use it.
+      - uses: Revengesuzuki/rsNeverRan@main
         with:
           command: report
           records: records/*/rsneverran.json
