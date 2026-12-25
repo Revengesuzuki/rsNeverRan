@@ -69,7 +69,7 @@ std::wstring environmentBlock(const Environment& env) {
 
 }  // namespace
 
-RunResult run(const std::vector<std::string>& argv, const fs::path& cwd, std::chrono::seconds timeout, const Environment& env) {
+RunResult run(const std::vector<std::string>& argv, const fs::path& cwd, std::chrono::seconds timeout, const Environment& env, bool withErrors) {
     RunResult r;
     std::wstring line;
     for (const auto& a : argv) line += (line.empty() ? L"" : L" ") + quote(wide(a));
@@ -91,7 +91,7 @@ RunResult run(const std::vector<std::string>& argv, const fs::path& cwd, std::ch
     si.dwFlags = STARTF_USESTDHANDLES;
     si.hStdInput = null.get();
     si.hStdOutput = writeEnd.get();
-    si.hStdError = null.get();
+    si.hStdError = withErrors ? writeEnd.get() : null.get();
     PROCESS_INFORMATION pi{};
     std::wstring block = environmentBlock(env);
     // A test binary with a missing DLL must fail, not wait for somebody to press OK.

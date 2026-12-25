@@ -10,8 +10,9 @@
 
 namespace rsnr {
 
-enum class Framework { GoogleTest, Catch2, Doctest, Unknown };
+enum class Framework { GoogleTest, Catch2, Doctest, BoostTest, Unknown };
 const char* frameworkName(Framework f);
+bool supported(Framework f);
 
 struct SourceTest {
     std::string file;   // relative to the source root
@@ -19,8 +20,8 @@ struct SourceTest {
     int endLine = 0;    // line of the closing parenthesis
     std::string macro;  // TEST_F, TEST_CASE, ...
     std::string suite;  // GoogleTest only
-    std::string name;   // Catch2: the test name with escapes resolved
-    std::string tags;   // Catch2 only
+    std::string name;   // Catch2, doctest: the text with escapes resolved; Boost.Test: suite/suite/name
+    std::string tags;   // Catch2: [a][b], doctest and Boost.Test: the decorators
     std::string pattern;  // Catch2: name with * where a macro stands, if it has literal parts
     std::string guard;  // innermost #if around it, as "line:condition"
     bool literalName = true;  // false when the name is built by another macro
@@ -28,7 +29,8 @@ struct SourceTest {
 
     std::string fullName() const { return suite.empty() ? name : suite + "." + name; }
     bool parametrised() const;
-    bool switchedOff() const;  // DISABLED_, [.], [!benchmark]
+    bool needsInstance() const;  // exists only if something else instantiates it
+    bool switchedOff() const;  // DISABLED_, [.], [!benchmark], doctest::skip(), disabled()
 };
 
 struct ScannedFile {

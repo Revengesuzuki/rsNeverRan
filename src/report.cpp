@@ -213,7 +213,7 @@ Report makeReport(const ReportOptions& options) {
         }
 
     for (auto& [key, t] : best) {
-        if (t.framework != Framework::GoogleTest && t.framework != Framework::Catch2) {
+        if (!supported(t.framework)) {
             ++out.outOfScope[frameworkName(t.framework)];
             continue;
         }
@@ -296,13 +296,13 @@ std::string asText(const Report& r, bool all) {
         o << "\n";
     }
     for (const auto& n : r.notes) o << "Note: " << n << "\n";
-    o << (r.inSource ? verdict(r) : "No GoogleTest or Catch2 test found in the source") << ".\n";
+    o << (r.inSource ? verdict(r) : "No test found in the source") << ".\n";
     return o.str();
 }
 
 std::string asMarkdown(const Report& r) {
     std::ostringstream o;
-    o << "### rsNeverRan: " << (r.inSource ? verdict(r) : "no GoogleTest or Catch2 test found") << "\n\n";
+    o << "### rsNeverRan: " << (r.inSource ? verdict(r) : "no test found") << "\n\n";
     o << r.seen << " of " << r.inSource << " tests in the source are in at least one of " << plural(r.jobs.size(), "recorded build") << ".\n\n";
     const auto gs = groups(r);
     if (!gs.empty()) {

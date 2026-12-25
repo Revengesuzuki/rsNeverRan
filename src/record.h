@@ -50,13 +50,14 @@ struct RecordOptions {
     fs::path build;
     fs::path source;                   // empty: CMake's source directory
     std::string job;
+    std::string configuration;         // Debug, Release, ... in a build directory that has several
     std::vector<std::string> direct;   // binaries CI starts without CTest
     std::vector<std::string> ctestArgs;
     std::chrono::seconds listTimeout{60};
     ScanOptions scan;
 };
 
-// Throws CannotCheck if the build is unfinished or not a CMake + Ninja build.
+// Throws CannotCheck if the build is unfinished or not a CMake build with Ninja or Makefiles.
 Record makeRecord(RecordOptions options);
 
 // Exposed for tests.

@@ -7,7 +7,9 @@
 #include <deque>
 #include <iterator>
 #include <optional>
+#include <tuple>
 
+#include "buildsystem.h"
 #include "version.h"
 
 namespace rsnr {
@@ -24,18 +26,20 @@ struct Listed {  // one test as a binary reports it
 };
 
 struct Binary {
-    std::string path;  // as Ninja names it
+    std::string path;  // relative to the build directory
     bool gtest = false;
     bool catch2 = false;
+    bool doctest = false;
+    bool boost = false;
     std::string error;  // why it could not be listed
     std::vector<Listed> tests;
 };
 
 struct Object {
-    std::string path;
     std::vector<std::string> reads;  // files inside the source tree
     bool readsGtest = false;
     bool readsCatch = false;
+    bool readsDoctest = false;
 };
 
 struct CTestEntry {
@@ -104,7 +108,7 @@ public:
 
     Record go() {
         openBuild();
-        requireFinished({});
+        builder_->requireFinished({});
         opt_.scan.skip = build_;
         tree_ = scanTree(source_, opt_.scan);
         readGraph();
@@ -117,9 +121,7 @@ public:
         r.usesCTest = !ctest_.empty();
         r.skippedDirs = tree_.skippedDirs;
         r.targets.assign(targets_.begin(), targets_.end());
-        for (const auto& [_, in] : inputs({"build.ninja"}))
-            for (const auto& f : in)
-                if (auto rel = insideTree(f); endsWith(rel, "CMakeLists.txt") || endsWith(rel, ".cmake")) r.cmakeFiles.push_back(rel);
+        r.cmakeFiles = cmakeFiles_;
         for (const auto& [name, f] : tree_.files) {
             if (f.tests.empty()) continue;
             r.hashes[name] = f.hash;
@@ -138,133 +140,40 @@ private:
         if (ec) throw CannotCheck("no build directory at " + opt_.build.string());
         if (!fs::exists(build_ / "CMakeCache.txt")) throw CannotCheck(build_.string() + " has no CMakeCache.txt; only CMake builds can be recorded");
         const std::string cache = readFile(build_ / "CMakeCache.txt");
-        const std::string generator = cacheValue(cache, "CMAKE_GENERATOR");
-        if (generator != "Ninja") throw CannotCheck("this build uses the \"" + generator + "\" generator; only \"Ninja\" can be recorded");
         source_ = fs::canonical(opt_.source.empty() ? fs::path(cacheValue(cache, "CMAKE_HOME_DIRECTORY")) : opt_.source, ec);
         if (ec) throw CannotCheck("source directory not found");
         named_ = cacheValue(cache, "CMAKE_CACHEFILE_DIR");
-        ninja_ = cacheValue(cache, "CMAKE_MAKE_PROGRAM");
-        cmake_ = cacheValue(cache, "CMAKE_COMMAND");
+        const std::string cmake = cacheValue(cache, "CMAKE_COMMAND");
+        builder_ = openBuildSystem({build_, named_.generic_string(), cacheValue(cache, "CMAKE_GENERATOR"), cacheValue(cache, "CMAKE_MAKE_PROGRAM"), cmake, opt_.configuration});
         ctestProgram_ = cacheValue(cache, "CMAKE_CTEST_COMMAND");
-        if (ctestProgram_.empty()) ctestProgram_ = (fs::path(cmake_).parent_path() / "ctest").string();
+        if (ctestProgram_.empty()) ctestProgram_ = (fs::path(cmake).parent_path() / "ctest").string();
         system_ = systemName();
     }
 
-    std::string ninja(std::vector<std::string> args) const {
-        args.insert(args.begin(), ninja_);
-        auto r = run(args, build_, std::chrono::seconds(300));
-        if (!r.started) throw CannotCheck("cannot start " + ninja_);
-        if (r.code != 0) throw CannotCheck("ninja " + args[1] + " failed in " + build_.string());
-        return slashes(std::move(r.out));
-    }
-
-    // A half-finished build looks exactly like tests lost by the linker, so refuse it.
-    void requireFinished(const std::vector<std::string>& targets) const {
-        std::vector<std::string> args{"-n"};
-        fs::path copy;
-        if (fs::exists(build_ / "CMakeFiles/VerifyGlobs.cmake")) {
-            // With CONFIGURE_DEPENDS globs, a dry run always stops at "Re-running CMake".
-            // Check the globs ourselves, then ask Ninja through a copy of the manifest,
-            // which it does not try to regenerate.
-            requireFreshConfigure();
-            copy = scratch_ / "copy.ninja";
-            writeFile(copy, readFile(build_ / "build.ninja"));
-            args = {"-f", copy.string(), "-n"};
-        }
-        args.insert(args.end(), targets.begin(), targets.end());
-        const std::string out = ninja(args);
-        std::error_code ec;
-        if (!copy.empty()) fs::remove(copy, ec);
-        if (out.find("ninja: no work to do.") != out.npos) return;
-        // Custom targets run every time. Only compiling, linking and configuring count.
-        std::vector<std::string> pending;
-        bool external = false, custom = false;
-        for (const auto& l : splitLines(out)) {
-            const auto c = l.find("] ");
-            if (!startsWith(l, "[") || c == l.npos) continue;
-            const std::string step = l.substr(c + 2);
-            const bool compile = startsWith(step, "Building ") && step.find(" object ") != step.npos;
-            if (startsWith(step, "Re-running CMake")) unfinished(step);
-            if (compile || startsWith(step, "Linking ")) pending.push_back(step);
-            else if (step.find(" step for '") != step.npos || startsWith(step, "Completed '")) external = true;
-            else custom = true;
-        }
-        // ExternalProject_Add updates its project every time, so Ninja always wants to link
-        // what depends on it. In that case look at the times of the files instead.
-        for (const auto& step : pending)
-            if (!external || custom || !newerThanInputs(step.substr(step.rfind(' ') + 1))) unfinished(step);
-    }
-    bool newerThanInputs(const std::string& output) const {
-        std::error_code ec;
-        const auto made = fs::last_write_time(build_ / output, ec);
-        if (ec) return false;
-        std::vector<std::string> in;
-        for (const auto& [_, files] : inputs({output})) in.insert(in.end(), files.begin(), files.end());
-        for (const auto& l : splitLines(ninja({"-t", "deps", output}))) if (startsWith(l, "    ")) in.push_back(trim(l));
-        return std::none_of(in.begin(), in.end(), [&](const std::string& f) {
-            const auto t = fs::last_write_time(build_ / f, ec);
-            return !ec && t > made;  // a missing input is a name without a file
-        });
-    }
-    [[noreturn]] static void unfinished(const std::string& why) {
-        throw CannotCheck("the build is not finished, so nothing was recorded. Still to do: " + why);
-    }
-    void requireFreshConfigure() const {
-        run({cmake_, "-P", "CMakeFiles/VerifyGlobs.cmake"}, build_);  // touches a stamp if a glob changed
-        const auto made = fs::last_write_time(build_ / "build.ninja");
-        for (const auto& [_, in] : inputs({"build.ninja"}))
-            for (const auto& f : in) {
-                std::error_code ec;
-                const auto t = fs::last_write_time(build_ / f, ec);
-                if (ec || t > made) unfinished("run CMake again, " + f + (ec ? " is gone" : " changed"));
-            }
-    }
-
     void readGraph() {
-        std::map<std::string, std::string> rule;
-        for (const auto& l : splitLines(ninja({"-t", "targets", "all"})))
-            if (auto c = l.rfind(": "); c != l.npos) rule[l.substr(0, c)] = l.substr(c + 2);
-
+        const BuildGraph graph = builder_->graph();
         std::map<std::string, Object> objects;
-        std::vector<std::string> unbuilt, linked;
-        for (const auto& [t, r] : rule) {
-            if (startsWith(r, "CXX_COMPILER__") || startsWith(r, "CUDA_COMPILER__") || startsWith(r, "OBJCXX_COMPILER__")) objects[t].path = t;
-            else if (r.find("_LINKER__") != r.npos) linked.push_back(t);
-        }
-        for (const auto& [t, _] : objects)  // some/dir/CMakeFiles/NAME.dir/file.o
-            if (const auto e = t.find(".dir/"); e != t.npos) targets_.insert(t.substr(0, e).substr(t.substr(0, e).rfind('/') + 1));
-        // Which files each object read, from the compiler's own dependency output.
-        std::set<std::string> valid;
-        Object* cur = nullptr;
-        for (const auto& l : splitLines(ninja({"-t", "deps"}))) {
-            if (l.empty()) { cur = nullptr; continue; }
-            if (l[0] != ' ') {
-                cur = nullptr;
-                auto c = l.find(": #deps ");
-                if (c == l.npos || !endsWith(l, "(VALID)")) continue;
-                auto it = objects.find(l.substr(0, c));
-                if (it == objects.end() || !fs::exists(build_ / it->first)) continue;
-                valid.insert(it->first);
-                cur = &it->second;
+        for (const auto& [path, made] : graph.objects) {
+            if (const auto e = path.find(".dir/"); e != path.npos)  // some/dir/CMakeFiles/NAME.dir/file.o
+                targets_.insert(path.substr(0, e).substr(path.substr(0, e).rfind('/') + 1));
+            if (!made.built) {
+                for (const auto& f : made.inputs) if (auto rel = insideTree(f); !rel.empty()) notBuilt_.emplace(rel, path);
                 continue;
             }
-            if (!cur) continue;
-            const std::string f = trim(l);
-            if (endsWith(f, "gtest/gtest.h")) cur->readsGtest = true;
-            if (f.find("catch2/") != f.npos || endsWith(f, "catch.hpp") || endsWith(f, "catch_amalgamated.hpp")) cur->readsCatch = true;
-            const std::string rel = insideTree(f);
-            if (!rel.empty() && tree_.files.count(rel)) cur->reads.push_back(rel);
+            Object& o = objects[path];
+            for (const auto& f : made.reads) {
+                if (endsWith(f, "gtest/gtest.h")) o.readsGtest = true;
+                if (f.find("catch2/") != f.npos || endsWith(f, "catch.hpp") || endsWith(f, "catch_amalgamated.hpp")) o.readsCatch = true;
+                if (endsWith(f, "/doctest.h") || endsWith(f, "/doctest_fwd.h")) o.readsDoctest = true;
+            }
+            // Visual C++ lists what a source file includes, but not the source file.
+            std::set<std::string> known;
+            for (const auto* files : {&made.reads, &made.inputs})
+                for (const auto& f : *files)
+                    if (const std::string rel = insideTree(f); !rel.empty() && tree_.files.count(rel) && known.insert(rel).second) o.reads.push_back(rel);
         }
-        for (const auto& [t, _] : objects) if (!valid.count(t)) unbuilt.push_back(t);
-        for (const auto& [o, in] : inputs(unbuilt))
-            for (const auto& f : in)
-                if (auto rel = insideTree(f); !rel.empty()) notBuilt_.emplace(rel, o);
-
-        // Visual C++ lists what a source file includes, but not the source file.
-        for (const auto& [o, in] : inputs({valid.begin(), valid.end()}))
-            for (const auto& f : in)
-                if (auto rel = insideTree(f); !rel.empty() && tree_.files.count(rel))
-                    if (auto& reads = objects[o].reads; std::find(reads.begin(), reads.end(), rel) == reads.end()) reads.push_back(rel);
+        for (const auto& f : graph.cmakeFiles)
+            if (auto rel = insideTree(f); endsWith(rel, "CMakeLists.txt") || endsWith(rel, ".cmake")) cmakeFiles_.push_back(rel);
 
         for (auto& [path, o] : objects) {
             bool bearing = false;
@@ -274,50 +183,58 @@ private:
                     if (t.framework == Framework::Unknown) {  // the compiler knows better than our include search
                         if (!t.suite.empty() && o.readsGtest) t.framework = Framework::GoogleTest;
                         if (t.suite.empty() && o.readsCatch) t.framework = Framework::Catch2;
+                        else if (t.suite.empty() && o.readsDoctest) t.framework = Framework::Doctest;
                     }
-                    if (t.framework == Framework::GoogleTest || t.framework == Framework::Catch2) bearing = true;
+                    if (supported(t.framework)) bearing = true;
                 }
                 byFile_[f].push_back(path);
             }
             if (bearing) objects_.emplace(path, o);
         }
 
-        const auto in = inputs(linked);
+        const auto& linked = graph.linked;
         std::vector<std::string> existing;
-        for (const auto& t : linked) {
-            if (rule[t].find("_EXECUTABLE_LINKER__") == rule[t].npos) continue;
+        for (const auto& [t, how] : linked) {
+            if (how.kind != BuildGraph::Kind::Program) continue;
             Binary b;
             b.path = t;
             std::set<std::string> seen{t};
             std::deque<std::string> todo{t};
             while (!todo.empty()) {
-                auto it = in.find(todo.front());
+                const auto it = linked.find(todo.front());
                 todo.pop_front();
-                if (it == in.end()) continue;
-                for (const auto& i : it->second) {
+                if (it == linked.end()) continue;
+                for (const auto& i : it->second.inputs) {
                     if (!seen.insert(i).second) continue;
                     if (auto o = objects_.find(i); o != objects_.end()) {
                         for (const auto& f : o->second.reads)
                             for (const auto& s : tree_.files.at(f).tests) {
                                 b.gtest |= s.framework == Framework::GoogleTest;
                                 b.catch2 |= s.framework == Framework::Catch2;
+                                b.doctest |= s.framework == Framework::Doctest;
+                                b.boost |= s.framework == Framework::BoostTest;
                             }
                     }
-                    if (in.count(i)) todo.push_back(i);
+                    if (linked.count(i)) todo.push_back(i);
                 }
             }
-            if ((!b.gtest && !b.catch2) || !isProgram(t)) continue;
+            if ((!b.gtest && !b.catch2 && !b.doctest && !b.boost) || !isProgram(t)) continue;
+            // doctest cases may sit in the sources of an ordinary program. Do not start that one.
+            if (b.doctest) b.doctest = std::any_of(seen.begin(), seen.end(), [&](const std::string& s) {
+                const auto l = linked.find(s);
+                return l != linked.end() && l->second.kind != BuildGraph::Kind::StaticLibrary && readFile(build_ / s).find("list-test-cases") != std::string::npos;
+            });
+            if (!b.gtest && !b.catch2 && !b.doctest && !b.boost) continue;
             for (const auto& s : seen) holders_[s].push_back(t);
             existing.push_back(t);
             binaries_.push_back(std::move(b));
         }
-        for (const auto& t : linked)
-            if (rule[t].find("_EXECUTABLE_LINKER__") == rule[t].npos)
-                if (auto it = in.find(t); it != in.end())
-                    for (const auto& i : it->second)
-                        if (objects_.count(i)) library_[i] = {t, rule[t].find("_STATIC_LIBRARY_LINKER__") != rule[t].npos};
+        for (const auto& [t, how] : linked)
+            if (how.kind != BuildGraph::Kind::Program)
+                for (const auto& i : how.inputs)
+                    if (objects_.count(i)) library_[i] = {t, how.kind == BuildGraph::Kind::StaticLibrary};
         // Targets outside "all" may be present but stale.
-        if (!existing.empty()) requireFinished(existing);
+        if (!existing.empty()) builder_->requireFinished(existing);
     }
 
     // Ninja also names generated .cmake files as outputs of the link step, and
@@ -326,33 +243,6 @@ private:
         const fs::path p(target);
         if (p.is_absolute() && (startsWith(foldCase(target), foldCase(build_.generic_string() + "/")) || startsWith(foldCase(target), foldCase(named_.generic_string() + "/")))) return false;
         return p.extension() != ".cmake" && isExecutable(build_ / p);
-    }
-
-    // Direct inputs, without order-only ones.
-    std::map<std::string, std::vector<std::string>> inputs(const std::vector<std::string>& targets) const {
-        std::map<std::string, std::vector<std::string>> m;
-        for (std::size_t i = 0; i < targets.size();) {
-            std::vector<std::string> args{"-t", "query"};
-            // Windows allows 32767 characters in a command line.
-            for (std::size_t length = 0; i < targets.size() && length < 24000; ++i) {
-                args.push_back(targets[i]);
-                length += targets[i].size() + 3;
-            }
-            std::string at;
-            bool in = false;
-            for (const auto& l : splitLines(ninja(args))) {
-                if (l.empty()) continue;
-                if (l[0] != ' ') { at = l.substr(0, l.size() - 1); in = false; }
-                else if (startsWith(l, "  input:")) in = true;
-                else if (startsWith(l, "    ") && in) {
-                    std::string f = l.substr(4);
-                    if (startsWith(f, "|| ")) continue;
-                    if (startsWith(f, "| ")) f = f.substr(2);
-                    m[at].push_back(f);
-                } else in = false;
-            }
-        }
-        return m;
     }
 
     std::string insideTree(const std::string& p) {
@@ -388,6 +278,7 @@ private:
 
     void readCTest(const fs::path& dir) {
         std::vector<std::string> args{ctestProgram_, "--show-only=json-v1"};
+        if (!builder_->configuration().empty()) args.insert(args.end(), {"-C", builder_->configuration()});
         args.insert(args.end(), opt_.ctestArgs.begin(), opt_.ctestArgs.end());
         auto r = run(args, dir, std::chrono::seconds(300));
         if (!r.started) throw CannotCheck("cannot start " + ctestProgram_);
@@ -438,12 +329,12 @@ private:
         return std::nullopt;
     }
 
-    RunResult start(const Binary& b, const CTestEntry* like, std::vector<std::string> args) const {
+    RunResult start(const Binary& b, const CTestEntry* like, std::vector<std::string> args, bool withErrors = false) const {
         const fs::path full = build_ / b.path;
         std::vector<std::string> argv{full.string()};
         argv.insert(argv.end(), args.begin(), args.end());
         fs::path cwd = like && !like->cwd.empty() && fs::is_directory(like->cwd) ? fs::path(like->cwd) : full.parent_path();
-        return run(argv, cwd, opt_.listTimeout, like ? like->env : Environment{});
+        return run(argv, cwd, opt_.listTimeout, like ? like->env : Environment{}, withErrors);
     }
 
     void list(Binary& b) {
@@ -457,6 +348,8 @@ private:
 
         if (b.gtest) listGtest(b, like);
         if (b.catch2 && b.error.empty()) listCatch(b, like, {}, b.tests);
+        if (b.doctest && b.error.empty()) listDoctest(b, like);
+        if (b.boost && b.error.empty()) listBoost(b, like);
         if (!b.error.empty()) {
             notes_.push_back(b.path + " could not list its tests: " + b.error);
             return;
@@ -503,6 +396,14 @@ private:
                 continue;
             }
             if (std::any_of(rest.begin(), rest.end(), [](const std::string& a) { return startsWith(a, "--list-") || a == "--gtest_list_tests"; })) continue;
+            if (b.doctest) {
+                creditDoctest(b, c, rest, relisted);
+                continue;
+            }
+            if (b.boost) {
+                creditBoost(b, c, rest);
+                continue;
+            }
             const auto spec = b.catch2 ? catchSpec(rest) : std::vector<std::string>{};
             if (spec.empty()) {
                 for (auto& t : b.tests) mark(t, c->disabled, alsoOff);
@@ -527,6 +428,157 @@ private:
             for (const auto& x : chosen)
                 if (auto it = byName.find(noBackslash(x.name)); it != byName.end()) for (auto* t : it->second) mark(*t, c->disabled, true);
         }
+    }
+
+    // doctest: --test-case=a,b*  --test-suite-exclude=x  -tc=... and the same with dt- in front.
+    void creditDoctest(Binary& b, const CTestEntry* c, const std::vector<std::string>& args, int& relisted) {
+        static const std::set<std::string> filters{"tc", "test-case", "tce", "test-case-exclude", "sf", "source-file", "sfe", "source-file-exclude", "ts", "test-suite",
+                                                   "tse", "test-suite-exclude", "cs", "case-sensitive", "ns", "no-skip", "ob", "order-by", "f", "first", "l", "last"};
+        std::vector<std::string> chosen;
+        std::string key;
+        for (const auto& a : args) {
+            key = a.substr(0, a.find('='));
+            key.erase(0, std::min(key.size(), key.find_first_not_of('-')));
+            if (startsWith(key, "dt-")) key.erase(0, 3);
+            if (a[0] == '-' && filters.count(key)) chosen.push_back(a);
+        }
+        auto start = [&](Listed& t) { if (c->disabled) t.offInCTest = true; else { t.inCTest = true; t.off = false; } };
+        if (chosen.empty()) {
+            for (auto& t : b.tests) if (!t.off) start(t);
+            return;
+        }
+        if (chosen.size() == 1 && (key == "tc" || key == "test-case" || startsWith(chosen[0], "--test-case=")) && chosen[0].find_first_of("*?") == std::string::npos) {
+            std::string name = chosen[0].substr(chosen[0].find('=') + 1);  // a comma in a name is written \,
+            bool several = false;
+            for (std::size_t i = 0; i < name.size(); ++i) several |= name[i] == ',' && (i == 0 || name[i - 1] != '\\');
+            if (!several) {
+                bool found = false;
+                for (auto& t : b.tests) if (!t.off && lower(trim(noBackslash(t.name))) == lower(trim(noBackslash(name)))) { start(t); found = true; }
+                if (found) return;
+            }
+        }
+        std::vector<Listed> some;
+        if (++relisted > 50 || !askDoctest(b, c, chosen, some)) {
+            notes_.push_back(b.path + ": some CTest entries use a test filter that could not be resolved; all its tests are counted as started");
+            for (auto& t : b.tests) if (!t.off) start(t);
+            return;
+        }
+        for (const auto& x : some) for (auto& t : b.tests) if (t.name == x.name && t.line == x.line && t.file == x.file) start(t);
+    }
+    static std::string lower(std::string s) {
+        for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        return s;
+    }
+
+    bool askDoctest(const Binary& b, const CTestEntry* like, std::vector<std::string> args, std::vector<Listed>& out) const {
+        args.insert(args.end(), {"--dt-list-test-cases", "--dt-reporters=xml"});
+        const auto r = start(b, like, args);
+        if (!r.started || r.timedOut || r.out.find("<doctest") == r.out.npos) return false;
+        for (const auto& l : splitLines(r.out)) {
+            if (!startsWith(trim(l), "<TestCase ")) continue;
+            auto attribute = [&](const std::string& name) {
+                const auto at = l.find(" " + name + "=\"");
+                if (at == l.npos) return std::string();
+                const auto from = at + name.size() + 3;
+                return unescapeXml(l.substr(from, l.find('"', from) - from));
+            };
+            Listed x;
+            x.name = attribute("name");
+            x.file = attribute("filename");
+            x.line = std::atoi(attribute("line").c_str());
+            out.push_back(std::move(x));
+        }
+        return true;
+    }
+
+    void listDoctest(Binary& b, const CTestEntry* like) {
+        std::vector<Listed> usual, all;
+        if (!askDoctest(b, like, {}, usual) || !askDoctest(b, like, {"--dt-no-skip"}, all)) {
+            b.error = "it did not answer --list-test-cases";
+            return;
+        }
+        std::set<std::tuple<std::string, std::string, int>> on;
+        for (const auto& t : usual) on.emplace(t.name, t.file, t.line);
+        for (auto& t : all) t.off = !on.count({t.name, t.file, t.line});
+        if (all.empty()) notes_.push_back(b.path + " lists no tests at all");
+        std::move(all.begin(), all.end(), std::back_inserter(b.tests));
+    }
+
+    // Boost.Test: --run_test=suite/case, -t suite, --run_test=a*
+    void creditBoost(Binary& b, const CTestEntry* c, const std::vector<std::string>& args) {
+        std::vector<std::string> filters;
+        for (const auto& [k, v] : c->env) if (k == "BOOST_TEST_RUN_FILTERS" && v) filters.push_back(*v);
+        for (std::size_t i = 0; i < args.size() && args[i] != "--"; ++i) {
+            if (startsWith(args[i], "--run_test=")) filters.push_back(args[i].substr(11));
+            else if ((args[i] == "--run_test" || args[i] == "-t") && i + 1 < args.size()) filters.push_back(args[++i]);
+            else if (startsWith(args[i], "-t")) filters.push_back(args[i].substr(args[i][2] == '=' ? 3 : 2));
+            else if (startsWith(args[i], "--list_")) return;
+        }
+        auto start = [&](Listed& t) { if (c->disabled) t.offInCTest = true; else { t.inCTest = true; t.off = false; } };
+        for (const auto& f : filters)
+            if (f.empty() || f.find_first_of(":!+@,") != f.npos) {
+                notes_.push_back(b.path + ": some CTest entries use a test filter that could not be resolved; all its tests are counted as started");
+                filters.clear();
+                break;
+            }
+        for (auto& t : b.tests) {
+            if (filters.empty()) { if (!t.off) start(t); continue; }
+            // A filter names a case or a suite with everything in it. "*" stays inside one level.
+            for (const auto& f : filters) {
+                std::string_view want = f, have = t.name;
+                bool same = true;
+                while (same && !want.empty()) {
+                    const auto w = want.find('/'), h = have.find('/');
+                    std::string_view level = have.substr(0, h);
+                    same = !have.empty() && (wildcardMatch(want.substr(0, w), level) || wildcardMatch(want.substr(0, w), level.substr(0, level.find('<'))));
+                    want = w == want.npos ? std::string_view{} : want.substr(w + 1);
+                    have = h == have.npos ? std::string_view{} : have.substr(h + 1);
+                }
+                // Naming a suite does not switch on what is disabled inside it.
+                if (same && (!t.off || have.empty())) start(t);
+            }
+        }
+    }
+
+    void listBoost(Binary& b, const CTestEntry* like) {
+        const auto r = start(b, like, {"--list_content=DOT"}, true);
+        const auto at = r.out.find("digraph G {");
+        if (!r.started || r.timedOut || at == r.out.npos) {
+            b.error = "it did not answer --list_content=DOT";
+            return;
+        }
+        // tu3[...,color=green,label="name|file(line)|labels: @x"];  then  tu2 -> tu3;
+        struct Unit { Listed test; std::string parent; bool suite = false; };
+        std::map<std::string, Unit> units;
+        for (const auto& l : splitLines(std::string_view(r.out).substr(at))) {
+            if (const auto arrow = l.find(" -> "); startsWith(l, "tu") && arrow != l.npos && l.find('[') == l.npos) {
+                const std::string from = l.substr(0, arrow), to = trim(l.substr(arrow + 4, l.rfind(';') - arrow - 4));
+                units[to].parent = from;
+                units[from].suite = true;
+                continue;
+            }
+            const auto open = l.find('['), label = l.find(",label=\"");
+            if (!startsWith(l, "tu") || open == l.npos || label == l.npos) continue;
+            Listed& x = units[l.substr(0, open)].test;
+            const std::string text = l.substr(label + 8, l.rfind('"') - label - 8);
+            const auto bar = text.find('|');
+            x.name = text.substr(0, bar);
+            x.off = l.find(",color=green,") == l.npos;
+            if (bar == text.npos) continue;
+            const std::string place = text.substr(bar + 1, text.find('|', bar + 1) - bar - 1);
+            const auto paren = place.rfind('(');
+            if (paren == place.npos) continue;
+            x.file = place.substr(0, paren);
+            x.line = std::atoi(place.c_str() + paren + 1);
+        }
+        for (const auto& [id, u] : units) {
+            if (u.suite || u.parent.empty() || u.test.line == 0) continue;
+            Listed x = u.test;
+            // The first unit is the program itself and not part of a filter.
+            for (auto p = units.find(u.parent); p != units.end() && !p->second.parent.empty(); p = units.find(p->second.parent)) x.name = p->second.test.name + "/" + x.name;
+            b.tests.push_back(std::move(x));
+        }
+        if (b.tests.empty()) notes_.push_back(b.path + " lists no tests at all");
     }
 
     // The test specs in a Catch2 command line, without options and their values.
@@ -661,9 +713,9 @@ private:
         r.line = t.line;
         r.name = t.fullName();
         r.framework = t.framework;
-        if (t.framework != Framework::GoogleTest && t.framework != Framework::Catch2) {
+        if (!supported(t.framework)) {
             r.state = State::Unclear;
-            r.evidence = t.framework == Framework::Doctest ? "doctest is not supported" : "no include leads to GoogleTest or Catch2";
+            r.evidence = "no include leads to GoogleTest, Catch2, doctest or Boost.Test";
             return r;
         }
         auto set = [&](State s, std::string why) {
@@ -722,13 +774,14 @@ private:
             }
             const auto broken = std::find_if(held->second.begin(), held->second.end(), [&](const std::string& p) { return !errorOf(p).empty(); });
             if (broken != held->second.end()) set(State::Unclear, *broken + " could not list its tests: " + errorOf(*broken));
-            else if (t.parametrised() && !(lib != library_.end() && lib->second.second && leftOut(t, held->second.front())))
+            else if (t.needsInstance() && !(lib != library_.end() && lib->second.second && leftOut(t, held->second.front())))
                 set(State::Unclear, "compiled into " + held->second.front() + " but not listed; probably never instantiated");
             else if (lib != library_.end() && lib->second.second) set(State::NotLinked, held->second.front() + " links " + lib->second.first + " but does not contain " + fs::path(o).filename().string());
             else set(State::Unclear, "in " + held->second.front() + " but the binary does not list it");
         }
         if (present) return r;
         if (!t.guard.empty()) set(State::CompiledOut, "line " + t.guard);
+        else if (t.framework == Framework::Doctest && t.literalName) set(State::CompiledOut, t.needsInstance() ? "a template that nothing instantiates" : "the object does not have it, probably because of DOCTEST_CONFIG_DISABLE");
         else set(State::Unclear, t.literalName ? "file compiled, test not found in the object" : "test name is built by a macro");
         return r;
     }
@@ -781,6 +834,8 @@ private:
         const std::string listed = g ? plainGtestName(l.name) : l.name;
         if (!l.file.empty() && l.line > 0) {
             if (samePath(t.file, l.file) && l.line >= t.line && l.line <= t.endLine) return true;
+            // doctest reports the line, and the file, that instantiates a template.
+            if (t.framework == Framework::Doctest && t.needsInstance()) return startsWith(listed, t.name + "<") || startsWith(listed, "  " + t.name + "<");
             // Older GoogleTest reports the INSTANTIATE line for TEST_P.
             return g && t.parametrised() && listed == t.fullName();
         }
@@ -797,17 +852,33 @@ private:
             it = bytes_.emplace(object, readFile(build_ / object)).first;
         }
         const std::string& s = it->second;
-        if (t.framework == Framework::Catch2) {
+        if (t.framework == Framework::BoostTest) return namesBoostCase(s, t);
+        if (t.framework != Framework::GoogleTest) {
             if (!t.literalName) return false;
-            // The whole literal, not a piece of a file name or a longer message.
-            std::string lit = t.name;
-            if (startsWith(lit, "Scenario: ") && t.macro.find("SCENARIO") != t.macro.npos) lit.erase(0, 10);
-            lit += '\0';
-            for (std::size_t p = 0; (p = s.find(lit, p)) != s.npos; ++p)
-                if (p == 0 || !std::isprint(static_cast<unsigned char>(s[p - 1]))) return true;
+            // The whole literal, not a piece of a file name or a longer message. Some versions
+            // put "Scenario: " in front or " - " with the type behind it in the same literal.
+            for (std::size_t p = 0; (p = s.find(t.name, p)) != s.npos; ++p) {
+                const std::size_t end = p + t.name.size();
+                if (end >= s.size() || (s[end] != '\0' && !(t.parametrised() && s.compare(end, 3, " - ") == 0))) continue;
+                if (p == 0 || !std::isprint(static_cast<unsigned char>(s[p - 1])) || startsWith(t.name, "Scenario: ")) return true;
+            }
             return false;
         }
         return namesClass(s, t.suite + "_" + t.name + "_Test");
+    }
+
+    // Every case is a class with a function test_method, inside one namespace per suite.
+    static bool namesBoostCase(const std::string& s, const SourceTest& t) {
+        std::string gcc, msvc = "@";
+        const std::string whole = t.name + (t.macro.find("_DATA_") != t.macro.npos ? "case" : "");
+        for (std::size_t from = 0; from <= whole.size();) {
+            const std::string part = whole.substr(from, whole.find('/', from) - from);
+            gcc += std::to_string(part.size()) + part;
+            msvc = "@" + part + msvc;
+            from += part.size() + 1;
+        }
+        for (const std::string& name : {gcc + "11test_method", gcc + "I", "test_method" + msvc, "?$" + msvc.substr(1)}) if (s.find(name) != s.npos) return true;
+        return t.macro.find("_DATA_") != t.macro.npos && s.find(msvc) != s.npos;
     }
 
     // Is a mangled name of this class in the object or program?
@@ -845,7 +916,9 @@ private:
     fs::path build_, source_;
     std::vector<fs::path> testDirs_;  // where CTest has something to read
     fs::path named_;  // the build directory as CMake wrote it, symlinks included
-    std::string ninja_, cmake_, ctestProgram_, system_;
+    std::unique_ptr<BuildSystem> builder_;
+    std::string ctestProgram_, system_;
+    std::vector<std::string> cmakeFiles_;
     SourceTree tree_;
     std::vector<CTestEntry> ctest_;
     std::vector<Binary> binaries_;
@@ -962,7 +1035,7 @@ Record Record::fromJson(const Json& j, const std::string& where) {
         t.name = x["name"].string();
         t.state = stateFromId(x["state"].string());
         t.evidence = x["evidence"].string();
-        for (auto f : {Framework::GoogleTest, Framework::Catch2, Framework::Doctest}) if (x["framework"].string() == frameworkName(f)) t.framework = f;
+        for (auto f : {Framework::GoogleTest, Framework::Catch2, Framework::Doctest, Framework::BoostTest}) if (x["framework"].string() == frameworkName(f)) t.framework = f;
         r.tests.push_back(std::move(t));
     }
     return r;

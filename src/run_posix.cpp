@@ -12,7 +12,7 @@
 
 namespace rsnr {
 
-RunResult run(const std::vector<std::string>& argv, const fs::path& cwd, std::chrono::seconds timeout, const Environment& env) {
+RunResult run(const std::vector<std::string>& argv, const fs::path& cwd, std::chrono::seconds timeout, const Environment& env, bool withErrors) {
     RunResult r;
     int out[2], err[2];  // err carries errno if exec fails
     if (pipe(out) != 0) return r;
@@ -34,6 +34,7 @@ RunResult run(const std::vector<std::string>& argv, const fs::path& cwd, std::ch
         int null = open("/dev/null", O_RDWR);
         if (null >= 0) { dup2(null, 0); dup2(null, 2); }
         dup2(out[1], 1);
+        if (withErrors) dup2(out[1], 2);
         close(out[0]);
         close(err[0]);
         for (const auto& [k, v] : env) {
