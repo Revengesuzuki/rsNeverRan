@@ -1,83 +1,27 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "util.h"
 
+#include <algorithm>
 #include <cctype>
 #include <cstdint>
 #include <cstdio>
-#include <cstdlib>
 #include <fstream>
+#include <random>
 #include <sstream>
-
-#include <cerrno>
-#include <csignal>
-#include <fcntl.h>
-#include <poll.h>
-#include <sys/wait.h>
-#include <unistd.h>
 
 namespace rsnr {
 
-RunResult run(const std::vector<std::string>& argv, const fs::path& cwd, std::chrono::seconds timeout) {
-    RunResult r;
-    int out[2], err[2];  // err carries errno if exec fails
-    if (pipe(out) != 0) return r;
-    if (pipe(err) != 0) { close(out[0]); close(out[1]); return r; }
-    fcntl(err[1], F_SETFD, FD_CLOEXEC);
-
-    std::vector<char*> args;
-    for (const auto& a : argv) args.push_back(const_cast<char*>(a.c_str()));
-    args.push_back(nullptr);
-    const std::string dir = cwd.string();
-
-    pid_t pid = fork();
-    if (pid < 0) {
-        for (int fd : {out[0], out[1], err[0], err[1]}) close(fd);
-        return r;
+ScratchDir::ScratchDir(const std::string& prefix) {
+    std::random_device seed;
+    std::error_code ec;
+    for (int i = 0; i < 100; ++i) {
+        const fs::path p = fs::temp_directory_path() / (prefix + "-" + std::to_string(seed()) + std::to_string(seed() % 1000));
+        if (!fs::create_directory(p, ec)) continue;  // false if it exists already
+        fs::permissions(p, fs::perms::owner_all, ec);
+        path_ = fs::canonical(p);
+        return;
     }
-    if (pid == 0) {
-        setpgid(0, 0);
-        int null = open("/dev/null", O_RDWR);
-        if (null >= 0) { dup2(null, 0); dup2(null, 2); }
-        dup2(out[1], 1);
-        close(out[0]);
-        close(err[0]);
-        if (dir.empty() || chdir(dir.c_str()) == 0) execvp(args[0], args.data());
-        int e = errno;
-        [[maybe_unused]] auto n = write(err[1], &e, sizeof e);
-        _exit(127);
-    }
-    setpgid(pid, pid);
-    close(out[1]);
-    close(err[1]);
-    int e = 0;
-    r.started = read(err[0], &e, sizeof e) <= 0;
-    close(err[0]);
-
-    const auto deadline = std::chrono::steady_clock::now() + timeout;
-    char buf[65536];
-    while (true) {
-        auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count();
-        if (left <= 0) { r.timedOut = true; break; }
-        pollfd p{out[0], POLLIN, 0};
-        int n = poll(&p, 1, static_cast<int>(left));
-        if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) { r.timedOut = n == 0; break; }
-        ssize_t got = read(out[0], buf, sizeof buf);
-        if (got <= 0) break;
-        r.out.append(buf, static_cast<std::size_t>(got));
-    }
-    close(out[0]);
-    if (r.timedOut) kill(-pid, SIGKILL);
-    int status = 0;
-    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
-    r.code = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
-    return r;
-}
-
-ScratchDir::ScratchDir() {
-    std::string t = (fs::temp_directory_path() / "rsneverran-XXXXXX").string();
-    if (!mkdtemp(t.data())) throw CannotCheck("cannot create a temporary directory");
-    path_ = t;
+    throw CannotCheck("cannot create a temporary directory");
 }
 ScratchDir::~ScratchDir() {
     std::error_code ec;
@@ -133,13 +77,33 @@ std::string textHash(std::string_view text) {
     return b;
 }
 
+std::string slashes(std::string p) {
+#ifdef _WIN32
+    std::replace(p.begin(), p.end(), '\\', '/');
+#endif
+    return p;
+}
+
+std::string foldCase(std::string p) {
+#ifdef _WIN32
+    for (char& c : p) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+#endif
+    return p;
+}
+
 std::string relativeInside(const fs::path& p, const fs::path& root) {
     std::error_code ec;
     fs::path full = fs::weakly_canonical(p, ec);
     if (ec) full = p.lexically_normal();
+#ifdef _WIN32
+    // C:\Src and c:\src are the same place, but lexically_relative does not know that.
+    const std::string whole = full.generic_string(), base = root.generic_string() + "/";
+    return startsWith(foldCase(whole), foldCase(base)) ? whole.substr(base.size()) : "";
+#else
     std::string rel = full.lexically_relative(root).generic_string();
     if (rel.empty() || rel == "." || rel == ".." || startsWith(rel, "../")) return "";
     return rel;
+#endif
 }
 
 }  // namespace rsnr

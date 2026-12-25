@@ -2,9 +2,11 @@
 #pragma once
 #include <chrono>
 #include <filesystem>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace rsnr {
@@ -17,22 +19,29 @@ struct CannotCheck : std::runtime_error {
 };
 
 struct RunResult {
-    int code = -1;          // exit code, or 128 + signal
+    int code = -1;          // exit code; after a signal 128 + its number
     bool started = false;
     bool timedOut = false;
     std::string out;        // stdout only
 };
 
+// Changes to the environment of a program. No value means the variable is removed.
+using Environment = std::vector<std::pair<std::string, std::optional<std::string>>>;
+
 RunResult run(const std::vector<std::string>& argv, const fs::path& cwd,
-              std::chrono::seconds timeout = std::chrono::seconds(120));
+              std::chrono::seconds timeout = std::chrono::seconds(120), const Environment& env = {});
+
+std::string systemName();                 // "Linux x86_64"
+bool isExecutable(const fs::path& p);
 
 // A private directory for our own scratch files, removed at the end.
 class ScratchDir {
 public:
-    ScratchDir();
+    explicit ScratchDir(const std::string& prefix = "rsneverran");
     ~ScratchDir();
     ScratchDir(const ScratchDir&) = delete;
     ScratchDir& operator=(const ScratchDir&) = delete;
+    const fs::path& path() const { return path_; }
     fs::path operator/(const std::string& name) const { return path_ / name; }
 
 private:
@@ -48,6 +57,9 @@ bool endsWith(std::string_view s, std::string_view p);
 
 // FNV-1a over the text with CR removed, so CRLF checkouts hash the same.
 std::string textHash(std::string_view text);
+
+std::string slashes(std::string p);   // \ becomes / on Windows, where both separate directories
+std::string foldCase(std::string p);  // lower case on Windows, unchanged elsewhere
 
 // Path relative to root with forward slashes, or "" when p is outside root.
 std::string relativeInside(const fs::path& p, const fs::path& root);

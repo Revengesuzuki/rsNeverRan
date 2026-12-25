@@ -122,7 +122,7 @@ TEST_F(Merge, FileIncludedByAnotherSourceFollowsThatFile) {
 
 TEST(BuildFiles, RanksMentions) {
     TempDir d;
-    d.write("CMakeLists.txt", "add_executable(t\n  # old_test.cpp\n  a_test.cpp)\nif(WIN32)\n  add_test(win_test)\nelse()\n  x(\"#\" nix_test.cpp)\nendif()\n");
+    d.write("CMakeLists.txt", "add_executable(t\n  # old_test.cpp\n  a_test.cpp)\nif(WIN32)\n  my_test(win_test)\nelse()\n  x(\"#\" nix_test.cpp)\nendif()\n");
     d.write("BUILD.bazel", "srcs = [\"bazel_test.cpp\", \"old_test.cpp\"]\n");
     d.write("scripts/run.sh", "g++ script_test.cpp\n");
     const BuildFiles b(d.path(), {});
@@ -156,4 +156,57 @@ TEST(BuildFiles, NoticesCommentedOutFiles) {
     EXPECT_EQ(b.find("db/old_test.cpp").where, "CMakeLists.txt:2");
     EXPECT_EQ(b.find("db/old_test.cpp").line, "# \"db/old_test.cpp\"");
     EXPECT_EQ(b.find("db/other_test.cpp").kind, Mention::Kind::Commented);
+}
+
+TEST(BuildFiles, ExpectedOutputAndLooseGlobsAreNoMention) {
+    TempDir d;
+    d.write("CMakeLists.txt", "function(clean dir name)\n  if(name)\n    file(GLOB_RECURSE X \"${dir}/${name}*.*\")\n  endif()\nendfunction()\n");
+    d.write("approved/console.txt", "t/log_test.cpp:12: PASSED\n");
+    d.write("sources.txt", "# all\nt/listed_test.cpp\n");
+    const BuildFiles b(d.path(), {});
+    EXPECT_EQ(b.find("t/log_test.cpp").kind, Mention::Kind::Nowhere);
+    EXPECT_EQ(b.find("t/listed_test.cpp").where, "sources.txt:2");
+}
+
+TEST(BuildFiles, KnowsWhichOfTwoFilesIsMeant) {
+    TempDir d;
+    d.write("CMakeLists.txt", "add_test(x ${ROOT}/far_test.cpp)\n");
+    d.write("a/CMakeLists.txt", "add_executable(t util_test.cpp ../c/deep_test.cpp)\nmy_test(stem_test)\n");
+    for (const auto* f : {"a/util_test.cpp", "b/util_test.cpp", "c/deep_test.cpp", "a/stem_test.cpp", "b/stem_test.cpp", "far_test.cpp"}) d.write(f, "");
+    const BuildFiles b(d.path(), {});
+    EXPECT_EQ(b.find("a/util_test.cpp").kind, Mention::Kind::Conditional);
+    EXPECT_EQ(b.find("b/util_test.cpp").kind, Mention::Kind::Nowhere);
+    EXPECT_EQ(b.find("c/deep_test.cpp").kind, Mention::Kind::Conditional);
+    EXPECT_EQ(b.find("a/stem_test.cpp").kind, Mention::Kind::Conditional);
+    EXPECT_EQ(b.find("b/stem_test.cpp").kind, Mention::Kind::Nowhere);
+    EXPECT_EQ(b.find("d/far_test.cpp").kind, Mention::Kind::Conditional) << "a variable can lead anywhere";
+}
+
+TEST(BuildFiles, TargetNamesAreNotSourceFiles) {
+    TempDir d;
+    d.write("CMakeLists.txt", "add_executable(big_test\n  other.cpp)\nif(OLD)\n  target_link_libraries(big_test\n    fs)\nendif()\nmy_test(\n  small_test)\nset(ALL one_test)\n");
+    const BuildFiles b(d.path(), {});
+    EXPECT_EQ(b.find("big_test.cpp").kind, Mention::Kind::Nowhere);
+    EXPECT_EQ(b.find("small_test.cpp").where, "CMakeLists.txt:8");
+    EXPECT_EQ(b.find("one_test.cpp").where, "CMakeLists.txt:9");
+    d.write("own.cmake", "function(add_test name)\nendfunction()\nadd_test(any_test)\n");
+    EXPECT_EQ(BuildFiles(d.path(), {}).find("any_test.cpp").where, "own.cmake:3");
+}
+
+TEST(BuildFiles, GlobsForToolsCompileNothing) {
+    TempDir d;
+    d.write("CMakeLists.txt", "if(CPPCHECK)\n  file(GLOB_RECURSE TESTS t/*.cpp)\n  set(FILES ${TESTS}\n    a.cpp)\n  add_custom_target(check COMMAND cppcheck ${FILES})\nendif()\n");
+    EXPECT_EQ(BuildFiles(d.path(), {}).find("t/a_test.cpp").kind, Mention::Kind::Nowhere);
+    d.write("more.cmake", "if(MORE)\n  file(GLOB_RECURSE TESTS t/*.cpp)\n  add_custom_target(fmt COMMAND f ${TESTS})\n  my_tests(${TESTS})\nendif()\n");
+    EXPECT_EQ(BuildFiles(d.path(), {}).find("t/a_test.cpp").where, "more.cmake:2");
+}
+
+TEST(BuildFiles, FindsNamesPutTogetherFromAList) {
+    TempDir d;
+    d.write("CMakeLists.txt", "set(ALL db net)\nif(NEW)\n  list(APPEND ALL module)\nendif()\nmessage(old)\nforeach(n ${ALL})\n  add_executable(${n}_t ${n}.test.cpp)\nendforeach()\n");
+    const BuildFiles b(d.path(), {});
+    EXPECT_EQ(b.find("module.test.cpp").condition, "if(NEW)");
+    EXPECT_EQ(b.find("db.test.cpp").where, "CMakeLists.txt:1");
+    EXPECT_EQ(b.find("old.test.cpp").kind, Mention::Kind::Nowhere);
+    EXPECT_EQ(b.find("db.cpp").kind, Mention::Kind::Nowhere);
 }

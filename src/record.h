@@ -38,6 +38,7 @@ struct Record {
     std::vector<std::string> notes;
     std::vector<std::string> skippedDirs;
     std::vector<std::string> cmakeFiles;        // CMake files of the project this build read
+    std::vector<std::string> targets;           // CMake targets with compiled objects
     std::map<std::string, std::string> hashes;  // test file -> text hash
     std::vector<RecordedTest> tests;
 

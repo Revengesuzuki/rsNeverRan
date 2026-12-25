@@ -33,14 +33,20 @@ cmake -S . -B build -DRSNR_TESTS=OFF
 cmake --build build
 ```
 
-It has been tried on Linux with GCC 13, Clang 18, GoogleTest 1.14 and Catch2 2.13 and 3.4, and on macOS 15 (Apple silicon) with Homebrew's GoogleTest and Catch2. The field trial below ran on Linux only. It does not run on Windows.
+It has been tried on
+
+- Linux with GCC 11 to 14 and Clang 18, GoogleTest 1.14 and Catch2 2.13 and 3.4
+- Windows with Visual C++ on GitHub's `windows-2025` runner, GoogleTest 1.15 and Catch2 3.7
+- macOS 15 (Apple silicon) with Homebrew's GoogleTest and Catch2
+
+The field trials below ran on Linux only.
 
 ## One record per CI job
 
 A test for Windows is never in your Linux build, and that is fine as long as some job has it. So run `record` in each job, after the build and before anything changes the source, and give all the files to one `report`:
 
 ```sh
-rsneverran report --source . linux.json linux-openssl.json
+rsneverran report --source . linux.json windows.json
 ```
 
 A test counts as present if any record contains it. The records must come from the same commit. If a test file differs, `report` stops.
@@ -63,7 +69,7 @@ jobs:
       # install Ninja and your libraries, then:
       - run: cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=${{ matrix.compiler }}
       - run: cmake --build build
-      - uses: Revengesuzuki/rsNeverRan@v0.1.0
+      - uses: Revengesuzuki/rsNeverRan@v0.2.0
         with:
           command: record
           job: ${{ matrix.compiler }}
@@ -80,7 +86,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: records
-      - uses: Revengesuzuki/rsNeverRan@v0.1.0
+      - uses: Revengesuzuki/rsNeverRan@v0.2.0
         with:
           command: report
           records: records/*/rsneverran.json
@@ -101,7 +107,7 @@ The report prints one GitHub annotation per file and writes a table to the job s
 | `#if` removed the test in every recorded build | with `--strict` |
 | `DISABLED_`, a hidden tag, or `DISABLED` in CTest | no |
 
-Exit code 0 means nothing was found. Exit code 2 means something could not be checked: an unfinished build, a binary that would not list its tests, a record from another commit, or a build with none of the tests in it. It is never reported as a pass.
+Exit code 0 means nothing was found. Exit code 2 means something could not be checked: an unfinished build, a binary that would not list its tests, a record from another commit, a build with none of the tests in it, or a project that calls `enable_testing()` and then registers no test. It is never reported as a pass.
 
 If CI starts a binary without CTest, tell `record` with `--direct NAME`. If a test is left out on purpose, put it in a file for `--allow`, with the reason:
 
@@ -117,26 +123,46 @@ A line that no longer matches anything is mentioned in the report.
 - Macros are not expanded. A test created by your own macro is not seen.
 - "Not in any recorded build" is about the builds you recorded. The test may run in a job you did not record or in another build system.
 - Directories with names like `third_party` or `external`, and git submodules, are skipped. The report names them. `--include DIR` reads one anyway.
-- A build with a step that rewrites a source file every time never looks finished to Ninja, so it gets exit code 2.
-- Catch2 v2 lists names without files. If two tests share a name and the linker drops one, only a file and line would tell them apart, so that loss is missed.
+- A build with a custom step that rewrites a source file every time never looks finished to Ninja, so it gets exit code 2. `ExternalProject_Add` is no problem.
+- If a project does not use CTest at all, every test in a finished binary counts as started.
+- A file named only in a Makefile, a Bazel `BUILD` file or a Visual Studio project is listed, not reported, even if nobody uses that file any more.
+- A test whose suite name is itself a macro cannot be found in an object file. If the linker drops it, the cause is wrong or missing.
 - doctest and Boost.Test are not supported. doctest cases are counted as not checked.
 
 ## How often it is wrong
 
-It was run on 30 open-source projects, each built in two or three configurations on Linux: other C++ standards, GCC and Clang, optional features on and off. These were not the projects' own CI jobs, but builds made for this trial.
+### Reported, but fine
+
+It was run on 39 open-source projects it had not seen before, in 60 builds with the options from the projects' own CI files. Optimisation was turned down to save time, and only Linux jobs could be copied.
 
 | | Tests |
 |---|---:|
-| In the source | 12,395 |
-| In at least one build | 11,094 |
-| Listed, not a failure | 1,217 |
-| Reported as failures | 84 |
+| In the source | 11,791 |
+| In at least one build | 10,831 |
+| Listed, not a failure | 588 |
+| Could not be checked (2 projects) | 305 |
+| Reported as failures | 67 |
 
-All 84 were checked by hand. None of them is a false alarm: 67 are in files that no build file names, 16 are in files that are commented out, and 1 is in a binary that CTest does not start. Some of the commented-out ones have a reason written next to them, and the report prints that line.
+All 67 were checked by hand and are real. No build file names the files they are in.
 
-This is the second measurement. The first one had 15 false alarms in one project, and another project whose tests were only half built gave 39 more. Both rules were fixed and the same projects measured again, so expect a somewhat worse result on projects it has never seen.
+This is the result after two corrections. The first run reported 645 more tests in two of the projects, and all of those were wrong. In one of them CMake gave the test programs a version number, so CTest started them through a symbolic link that rsNeverRan did not follow. Both causes are fixed and have a test now. Other projects will have habits that nobody has thought of yet.
 
-The trial did not measure the opposite mistake, a missing test that is not reported. The 1,217 listed tests are where to look for one. Run with `--all` to see them with their reasons.
+### Missing, but not reported
+
+In 15 of these projects, tests were taken out of the build on purpose, one way at a time: a file deleted from a CMake list or commented out, an object left out by the linker, a CTest entry removed, a target not built, a test put behind `#if`.
+
+| 193 cases | |
+|---|---:|
+| Reported as failures | 121 |
+| One file reported with only some of its tests | 1 |
+| Exit code 2, could not be checked | 38 |
+| Listed because they are behind `#if` or a CMake condition | 32 |
+| Listed with the wrong cause | 1 |
+| Not noticed | 0 |
+
+Here too, the first run was worse. It did not notice 4 cases in a project that calls `enable_testing()` in a subdirectory.
+
+The Git history of 24 projects gave a second check: 149 commits that add a forgotten test file to CMake. In the version before each commit, 402 test files are known to be missing from the CMake build. rsNeverRan reports 230 of them. The other 172 are named in a Makefile, a Bazel file or something similar, so they are listed. Version 0.1.0 also excused 49 and overlooked 6. The rules were corrected on these commits, so this number shows what was learned, not what to expect. The old versions were not built for this check, only read.
 
 ## Licence
 
