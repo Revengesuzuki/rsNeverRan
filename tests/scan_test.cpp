@@ -136,3 +136,39 @@ TEST(Hash, IgnoresCarriageReturns) {
     EXPECT_EQ(textHash("a\r\nb\r\n"), textHash("a\nb\n"));
     EXPECT_NE(textHash("a\nb\n"), textHash("a\nc\n"));
 }
+
+TEST(Scan, SeesAnIncludeAfterACommentOnTheSameLine) {
+    EXPECT_EQ(scanText("a.cpp", "/* licence\n*/#include \"pch.h\"\n").includes, std::vector<std::string>{"pch.h"});
+}
+
+TEST(ScanTree, ReadsOwnTestsInADirectoryCalledGtest) {
+    TempDir d;
+    const std::string body = "#include <gtest/gtest.h>\nTEST(A, B) {}\n";
+    d.write("test/gtest/a.cpp", body);
+    d.write("lib/gtest/include/gtest/gtest.h", "");
+    d.write("lib/gtest/test/a.cpp", body);
+    const auto t = scanTree(d.path(), {});
+    EXPECT_EQ(t.testCount(Framework::GoogleTest), 1u);
+    EXPECT_EQ(t.skippedDirs, std::vector<std::string>{"lib/gtest"});
+}
+
+TEST(ScanTree, KnowsCatch2ByItsTagsWhenTheIncludeIsMissing) {
+    TempDir d;
+    d.write("a.cpp", "TEST_CASE(\"x\", \"[tag]\") {}\nTEST_CASE(\"y\") {}\n");
+    d.write("own.cpp", "#define TEST_CASE(a, b) void f()\nTEST_CASE(\"x\", \"[tag]\") {}\n");
+    const auto t = scanTree(d.path(), {});
+    EXPECT_EQ(t.files.at("a.cpp").tests[0].framework, Framework::Catch2);
+    EXPECT_EQ(t.files.at("a.cpp").tests[1].framework, Framework::Unknown);
+    EXPECT_EQ(t.files.at("own.cpp").tests[0].framework, Framework::Unknown);
+}
+
+TEST(ScanTree, AnIncludeMeansTheFileBesideItFirst) {
+    TempDir d;
+    d.write("src/all.cpp", "#include \"url.cpp\"\n");
+    d.write("src/url.cpp", "");
+    d.write("tests/url.cpp", "#include <gtest/gtest.h>\nTEST(A, B) {}\n");
+    d.write("tests/one.cpp", "#include \"../tests/url.cpp\"\n");
+    const auto t = scanTree(d.path(), {});
+    EXPECT_EQ(includersOf(t, "tests/url.cpp"), std::vector<std::string>{"tests/one.cpp"});
+    EXPECT_EQ(includersOf(t, "src/url.cpp"), std::vector<std::string>{"src/all.cpp"});
+}

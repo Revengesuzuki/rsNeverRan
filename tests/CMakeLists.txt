@@ -5,6 +5,7 @@ add_executable(rsnr_tests
   build_test.cpp
   json_test.cpp
   report_test.cpp
+  run_test.cpp
   scan_test.cpp)
 target_link_libraries(rsnr_tests PRIVATE rsnr GTest::gtest_main)
 target_compile_definitions(rsnr_tests PRIVATE

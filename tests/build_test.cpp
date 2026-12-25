@@ -138,6 +138,18 @@ TEST_F(Project, SameNameInTheBinaryDoesNotHideALinkerLoss) {
     EXPECT_EQ(causes, (Causes{{"Same.Name", "not-linked"}}));
 }
 
+TEST_F(Project, LinkerLossIsSeenInUnnamedNamespacesAndForParameters) {
+    cmakeLists("add_library(l STATIC lost.cpp)\ntarget_link_libraries(l GTest::gtest)\nadd_executable(t t.cpp)\ntarget_link_libraries(t l GTest::gtest_main)\nadd_test(NAME t COMMAND t)\n");
+    write("fix.h", gtest("struct P : testing::TestWithParam<int> {};\n"));
+    write("t.cpp", "#include \"fix.h\"\nTEST_P(P, Here) {}\nTEST_P(P, AlsoHere) {}\nINSTANTIATE_TEST_SUITE_P(I, P, testing::Values(1));\n");
+    write("lost.cpp", "#include \"fix.h\"\nTEST_P(P, Lost) {}\nnamespace n { namespace {\nTEST(Unnamed, Lost) {}\n} }\n");
+    ASSERT_TRUE(configure());
+    ASSERT_TRUE(make());
+    ASSERT_EQ(record(), 0);
+    EXPECT_EQ(report(), 1);
+    EXPECT_EQ(causes, (Causes{{"P.Lost", "not-linked"}, {"Unnamed.Lost", "not-linked"}})) << text;
+}
+
 TEST_F(Project, CTestFilterLeavesTestsOut) {
     cmakeLists("add_executable(t t.cpp)\ntarget_link_libraries(t GTest::gtest_main)\ngtest_discover_tests(t TEST_FILTER Fast.*)\nadd_test(NAME w COMMAND ${CMAKE_COMMAND} -E env A=1 $<TARGET_FILE:t> --gtest_filter=Wrapped.*)\n");
     write("t.cpp", gtest("TEST(Fast, A) {}\nTEST(Slow, A) {}\nTEST(Wrapped, A) {}\n"));
@@ -170,7 +182,12 @@ TEST_F(Project, WorksThroughASymlink) {
     cmakeLists("add_executable(t t.cpp)\ntarget_link_libraries(t GTest::gtest_main)\nadd_test(NAME t COMMAND t)\n");
     write("t.cpp", gtest("TEST(A, B) {}\n"));
     fs::create_directory(dir.path() / "real");
-    fs::create_directory_symlink(dir.path() / "real", dir.path() / "link");
+    std::error_code ec;
+    fs::create_directory_symlink(dir.path() / "real", dir.path() / "link", ec);
+#ifdef _WIN32
+    if (ec) GTEST_SKIP() << "Windows did not allow a symlink: " << ec.message();
+#endif
+    ASSERT_FALSE(ec);
     ASSERT_TRUE(configure((dir.path() / "link/b").string()));
     ASSERT_TRUE(make("link/b"));
     ASSERT_NE(readFile(dir.path() / "real/b/CTestTestfile.cmake").find("/link/b/t"), std::string::npos);
@@ -241,6 +258,40 @@ TEST_F(Project, TestsInIncludedFilesFollowTheirIncluder) {
     EXPECT_EQ(report(), 1);
     EXPECT_EQ(causes, (Causes{{"In.More", "compiled-out"}, {"In.Later", "target-not-built"}}));
     EXPECT_EQ(seen, 1);
+}
+
+TEST_F(Project, SameFileNameElsewhereIsNoExcuse) {
+    cmakeLists("add_subdirectory(a)\n");
+    write("a/CMakeLists.txt", "add_executable(util_test util_test.cpp)\ntarget_link_libraries(util_test GTest::gtest_main)\nadd_test(NAME util_test COMMAND util_test)\n");
+    write("a/util_test.cpp", gtest("TEST(Util, A) {}\n"));
+    write("b/util_test.cpp", gtest("TEST(Util, B) {}\n"));
+    ASSERT_TRUE(configure());
+    ASSERT_TRUE(make());
+    ASSERT_EQ(record(), 0);
+    EXPECT_EQ(report(), 1);
+    EXPECT_EQ(causes, (Causes{{"Util.B", "no-build-file"}}));
+}
+
+TEST_F(Project, ATargetWithTheNameOfTheFileIsNoExcuse) {
+    cmakeLists("option(TESTS \"\" ON)\nif(TESTS)\n  add_executable(big_test other.cpp)\n  target_link_libraries(big_test GTest::gtest_main)\n  add_test(NAME big_test COMMAND big_test)\nendif()\n");
+    write("other.cpp", gtest("TEST(Other, A) {}\n"));
+    write("big_test.cpp", gtest("TEST(Big, A) {}\n"));
+    ASSERT_TRUE(configure());
+    ASSERT_TRUE(make());
+    ASSERT_EQ(record(), 0);
+    EXPECT_EQ(report(), 1);
+    EXPECT_EQ(causes, (Causes{{"Big.A", "no-build-file"}}));
+}
+
+TEST_F(Project, EnvironmentModificationReachesTheBinary) {
+    cmakeLists("add_executable(t t.cpp)\ntarget_link_libraries(t GTest::gtest)\nadd_test(NAME t COMMAND t)\nset_tests_properties(t PROPERTIES ENVIRONMENT_MODIFICATION \"RSNR_A=set:b;RSNR_A=string_append:c;RSNR_L=path_list_prepend:/x\")\n");
+    write("t.cpp", gtest("#include <cstdlib>\n#include <string>\nTEST(A, B) {}\n"
+                         "int main(int c, char** v) {\n  const char *a = std::getenv(\"RSNR_A\"), *l = std::getenv(\"RSNR_L\");\n"
+                         "  if (!a || std::string(a) != \"bc\" || !l || std::string(l) != \"/x\") return 3;\n  testing::InitGoogleTest(&c, v);\n  return RUN_ALL_TESTS();\n}\n"));
+    ASSERT_TRUE(configure());
+    ASSERT_TRUE(make());
+    ASSERT_EQ(record(), 0);
+    EXPECT_EQ(report(), 0) << text;
 }
 
 TEST_F(Project, OtherGeneratorsAreRefused) {
