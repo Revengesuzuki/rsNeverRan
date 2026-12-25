@@ -12,7 +12,9 @@ endif()
 option(RSNR_TESTS "Build the tests (needs GoogleTest)" ${PROJECT_IS_TOP_LEVEL})
 
 if(MSVC)
-  set(RSNR_WARNINGS /W4 /permissive- /utf-8 /D_CRT_SECURE_NO_WARNINGS)
+  # Without the warnings about shadowed names, which the others do not give either.
+  set(RSNR_WARNINGS /W4 /permissive- /utf-8 /wd4456 /wd4457 /wd4458 /wd4459)
+  add_compile_definitions(_CRT_SECURE_NO_WARNINGS)
 else()
   set(RSNR_WARNINGS -Wall -Wextra -Wpedantic -Wconversion)
 endif()
