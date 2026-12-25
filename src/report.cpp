@@ -190,9 +190,10 @@ Report makeReport(const ReportOptions& options) {
 
     std::vector<Allow> allow;
     if (!options.allowFile.empty()) allow = readAllowFile(options.allowFile);
-    std::set<std::string> cmakeRead;
+    std::set<std::string> cmakeRead, targets;
     for (const auto& r : records) cmakeRead.insert(r.cmakeFiles.begin(), r.cmakeFiles.end());
-    const BuildFiles buildFiles(root, first.skippedDirs, std::move(cmakeRead));
+    for (const auto& r : records) targets.insert(r.targets.begin(), r.targets.end());
+    const BuildFiles buildFiles(root, first.skippedDirs, std::move(cmakeRead), std::move(targets));
     ScanOptions same;  // the directories the records were made with
     same.exclude = first.skippedDirs;
     same.guessVendored = false;

@@ -95,8 +95,12 @@ private:
         if (c == '\n') { lineStart_ = true; advance(i_ + 1); return; }
         if (std::isspace(static_cast<unsigned char>(c))) { ++i_; return; }
         if (c == '#' && lineStart_) { directive(); return; }
+        if (auto e = skipToken(i_); e != i_) {
+            if (c != '/') lineStart_ = false;  // a directive may follow a comment
+            advance(e);
+            return;
+        }
         lineStart_ = false;
-        if (auto e = skipToken(i_); e != i_) { advance(e); return; }
         if (identChar(c)) {
             std::size_t e = i_;
             while (identChar(at(e))) ++e;
@@ -254,6 +258,20 @@ bool vendoredName(std::string n) {
     return names.count(n) > 0 || startsWith(n, "googletest") || startsWith(n, "googlemock");
 }
 
+// Some projects keep their own tests in a directory called gtest. It is a copy
+// of the framework only if the framework's headers are in it.
+bool ownTestsInFrameworkDir(const fs::path& dir) {
+    std::string n = dir.filename().string();
+    std::transform(n.begin(), n.end(), n.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (n != "gtest" && n != "gmock" && n != "catch" && n != "catch2") return false;
+    std::error_code ec;
+    for (fs::recursive_directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end; it.increment(ec)) {
+        const std::string f = it->path().filename().string();
+        if (startsWith(f, "gtest-") || startsWith(f, "gmock-") || startsWith(f, "catch_") || f == "gtest.h" || f == "gmock.h" || f == "catch.hpp") return false;
+    }
+    return true;
+}
+
 std::vector<std::string> submodulePaths(const fs::path& root) {
     std::vector<std::string> v;
     std::error_code ec;
@@ -263,6 +281,11 @@ std::vector<std::string> submodulePaths(const fs::path& root) {
         if (startsWith(t, "path") && t.find('=') != t.npos) v.push_back(trim(std::string_view(t).substr(t.find('=') + 1)));
     }
     return v;
+}
+
+// "x.h" in a/b.cpp means a/x.h if there is one.
+std::string besideIncluder(const std::string& includer, const std::string& inc) {
+    return (fs::path(includer).parent_path() / inc).lexically_normal().generic_string();
 }
 
 // Decides which framework a file's macros belong to by following its includes.
@@ -291,6 +314,10 @@ public:
                 if (it == byBase_.end()) continue;
                 std::string tail = inc;
                 while (startsWith(tail, "../") || startsWith(tail, "./")) tail.erase(0, tail.find('/') + 1);
+                if (const std::string beside = besideIncluder(at, inc); files_.count(beside)) {
+                    if (seen.insert(beside).second) todo.push_back(beside);
+                    continue;
+                }
                 for (const auto& c : it->second)
                     if ((c == tail || endsWith(c, "/" + tail)) && seen.insert(c).second) todo.push_back(c);
             }
@@ -342,6 +369,8 @@ std::vector<std::string> includersOf(const SourceTree& tree, const std::string& 
         if (name == file) continue;
         for (const auto& inc : f.includes) {
             if (!endsWith(inc, base)) continue;
+            if (const std::string beside = besideIncluder(name, inc); beside == file) { v.push_back(name); break; }
+            else if (tree.files.count(beside)) continue;
             std::string tail = inc;
             while (startsWith(tail, "../") || startsWith(tail, "./")) tail.erase(0, tail.find('/') + 1);
             if (file == tail || endsWith(file, "/" + tail)) { v.push_back(name); break; }
@@ -374,7 +403,7 @@ SourceTree scanTree(const fs::path& root, const ScanOptions& options) {
         }
         if (it->is_directory()) {
             const auto name = it->path().filename().string();
-            const bool foreign = options.guessVendored && (modules.count(rel) || vendoredName(name));
+            const bool foreign = options.guessVendored && (modules.count(rel) || (vendoredName(name) && !ownTestsInFrameworkDir(it->path())));
             if (name == ".git" || it->path() == options.skip || fs::exists(it->path() / "CMakeCache.txt")) it.disable_recursion_pending();
             else if (drop.count(rel) || (foreign && !keep.count(rel))) {
                 tree.skippedDirs.push_back(rel);
@@ -407,7 +436,9 @@ SourceTree scanTree(const fs::path& root, const ScanOptions& options) {
             // A project that defines its own TEST() and never reaches a framework is not ours to judge.
             if (!t.suite.empty()) t.framework = found.count(Framework::GoogleTest) ? Framework::GoogleTest : Framework::Unknown;
             else if (startsWith(t.macro, "DOCTEST_") || (found.count(Framework::Doctest) && !found.count(Framework::Catch2))) t.framework = Framework::Doctest;
-            else t.framework = found.count(Framework::Catch2) ? Framework::Catch2 : Framework::Unknown;
+            else if (found.count(Framework::Catch2)) t.framework = Framework::Catch2;
+            // A file nobody compiles may lack its include. A quoted name with [tags] is still Catch2.
+            else t.framework = !own && t.literalName && startsWith(t.tags, "[") ? Framework::Catch2 : Framework::Unknown;
         }
     }
     std::sort(tree.skippedDirs.begin(), tree.skippedDirs.end());

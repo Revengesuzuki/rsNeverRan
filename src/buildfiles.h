@@ -21,15 +21,19 @@ class BuildFiles {
 public:
     // cmakeRead: the CMake files that recorded builds went through. A glob in one of
     // those has had its chance; a glob in any other file may still pick the source up.
-    BuildFiles(const fs::path& root, const std::vector<std::string>& skippedDirs, std::set<std::string> cmakeRead = {});
+    // targets: the CMake targets of those builds. A target called foo_test that exists
+    // and did not compile foo_test.cpp is no sign that anything else will.
+    BuildFiles(const fs::path& root, const std::vector<std::string>& skippedDirs, std::set<std::string> cmakeRead = {}, std::set<std::string> targets = {});
     // The strongest mention: live CMake code, then another build system, then a comment.
     Mention find(const std::string& sourceFile) const;
 
 private:
     struct Token {
         std::string text;  // last path component
+        std::string path;  // the token itself
         std::string where, condition, line;
         bool commented = false, cmake = false, list = false;
+        std::string command;  // the CMake command it is an argument of
     };
     struct Glob {
         std::string pattern;  // relative to the root
@@ -38,9 +42,12 @@ private:
     };
     void readGlobs(const std::string& rel, const std::vector<std::string>& code, const std::vector<std::string>& conditions);
     void read(const std::string& rel, const std::string& text, bool cmake, bool list);
+    bool aboutAnother(const Token& t, const std::string& sourceFile, bool full) const;
+    fs::path root_;
     std::vector<Token> tokens_;
     std::vector<Glob> globs_;
-    std::set<std::string> cmakeRead_;
+    std::set<std::string> cmakeRead_, targets_;
+    std::set<std::string> ownCommands_;  // functions and macros the project defines
 };
 
 }  // namespace rsnr

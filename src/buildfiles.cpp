@@ -3,7 +3,9 @@
 
 #include <algorithm>
 #include <cctype>
+#include <deque>
 #include <regex>
+#include <sstream>
 
 #include "scan.h"
 
@@ -26,11 +28,96 @@ bool listFile(const std::string& n) {
     return false;
 }
 
+// A plain list has one path per line. Prose, logs and expected output do not.
+bool plainList(const std::string& n) {
+    for (auto e : {".txt", ".list", ".lst", ".maf"}) if (endsWith(n, e)) return true;
+    return false;
+}
+bool aloneOnLine(const std::string& line, std::size_t from, std::size_t to) {
+    auto noise = [](char c) { return std::isspace(static_cast<unsigned char>(c)) || c == '"' || c == '\'' || c == ',' || c == ';' || c == '\\' || c == '-'; };
+    return std::all_of(line.begin(), line.begin() + static_cast<std::ptrdiff_t>(from), noise) && std::all_of(line.begin() + static_cast<std::ptrdiff_t>(to), line.end(), noise);
+}
+
+// Commands whose bare words name targets and tests. "add_executable(big_test other.cpp)"
+// says nothing about big_test.cpp, while "my_test(big_test)" probably does.
+bool namesOnlyTargets(const std::string& command) {
+    static const std::set<std::string> names{"add_executable", "add_library", "add_test", "add_custom_target", "add_dependencies", "set_target_properties",
+                                             "set_tests_properties", "get_target_property", "set_property", "get_property", "install", "message",
+                                             "gtest_discover_tests", "catch_discover_tests", "if", "elseif", "else", "endif", "option", "project"};
+    return names.count(command) > 0 || startsWith(command, "target_");
+}
+
+// Follows the calls of a CMake file from line to line.
+class CallTracker {
+public:
+    // The command around each character of a line that has no comment in it.
+    std::vector<std::string> commands(const std::string& code) {
+        std::vector<std::string> v;
+        std::string word;
+        for (char c : code) {
+            if (c == '"') quoted_ = !quoted_;
+            else if (quoted_) {}
+            else if (c == '(') { if (depth_++ == 0) command_ = word; }
+            else if (c == ')') { if (depth_ > 0 && --depth_ == 0) command_.clear(); }
+            if (depth_ == 0 && !std::isspace(static_cast<unsigned char>(c))) {
+                if (std::isalnum(static_cast<unsigned char>(c)) || c == '_') word += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                else word.clear();
+            } else if (depth_ > 0) word.clear();
+            v.push_back(command_);
+        }
+        return v;
+    }
+
+private:
+    int depth_ = 0;
+    bool quoted_ = false;
+    std::string command_;
+};
+
+// Does the file hand this variable only to tools like clang-format or cppcheck?
+// Then a glob that fills it compiles nothing.
+bool feedsOnlyTools(const std::vector<std::string>& code, const std::string& variable) {
+    std::vector<std::pair<std::string, std::string>> calls;  // command, arguments
+    CallTracker tracker;
+    bool inside = false;
+    for (const auto& line : code) {
+        const auto commands = tracker.commands(line);
+        for (std::size_t i = 0; i < line.size(); ++i) {
+            if (commands[i].empty()) { inside = false; continue; }
+            if (!inside) calls.emplace_back(commands[i], "");
+            inside = true;
+            calls.back().second += line[i];
+        }
+        if (inside) calls.back().second += ' ';
+    }
+    static const std::set<std::string> tools{"add_custom_target", "add_custom_command", "execute_process"}, harmless{"message", "source_group", "install"};
+    std::set<std::string> seen{variable};
+    std::deque<std::string> todo{variable};
+    bool tool = false;
+    while (!todo.empty()) {
+        const std::string use = "${" + todo.front() + "}";
+        todo.pop_front();
+        for (const auto& [command, args] : calls) {
+            if (args.find(use) == args.npos) continue;
+            if (tools.count(command)) tool = true;
+            else if ((command == "set" || command == "list") && args.find("PARENT_SCOPE") == args.npos) {
+                std::istringstream words(args.substr(1));  // after the parenthesis
+                std::string name;
+                words >> name;
+                if (command == "list") words >> name;  // list(APPEND name ...)
+                if (seen.insert(name).second) todo.push_back(name);
+            } else if (!harmless.count(command)) return false;
+        }
+    }
+    return tool;
+}
+
 bool tokenChar(char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '-' || c == '.' || c == '+' || c == '/'; }
 
 }  // namespace
 
-BuildFiles::BuildFiles(const fs::path& root, const std::vector<std::string>& skippedDirs, std::set<std::string> cmakeRead) : cmakeRead_(std::move(cmakeRead)) {
+BuildFiles::BuildFiles(const fs::path& root, const std::vector<std::string>& skippedDirs, std::set<std::string> cmakeRead, std::set<std::string> targets)
+    : root_(root), cmakeRead_(std::move(cmakeRead)), targets_(std::move(targets)) {
     const std::set<std::string> skip(skippedDirs.begin(), skippedDirs.end());
     for (auto it = fs::recursive_directory_iterator(root, fs::directory_options::skip_permission_denied); it != fs::recursive_directory_iterator(); ++it) {
         const auto rel = it->path().lexically_relative(root).generic_string();
@@ -52,6 +139,7 @@ void BuildFiles::read(const std::string& rel, const std::string& text, bool cmak
     std::vector<std::string> conditions;
     std::vector<std::string> code, at;  // per line: text without comments, enclosing condition
     int number = 0;
+    CallTracker calls;
     for (const auto& line : splitLines(text)) {
         ++number;
         std::size_t comment = line.npos;
@@ -73,14 +161,21 @@ void BuildFiles::read(const std::string& rel, const std::string& text, bool cmak
             code.push_back(line.substr(0, comment));
             at.push_back(conditions.empty() ? "" : conditions.back());
         }
+        const auto command = cmake ? calls.commands(line.substr(0, comment)) : std::vector<std::string>{};
         for (std::size_t i = 0; i < line.size();) {
             if (!tokenChar(line[i])) { ++i; continue; }
             std::size_t e = i;
             while (e < line.size() && tokenChar(line[e])) ++e;
-            std::string tok = line.substr(i, e - i);
+            const std::string path = line.substr(i, e - i);
+            std::string tok = path;
             tok.erase(0, tok.rfind('/') + 1);
-            if (tok.size() >= 4)
-                tokens_.push_back({tok, rel + ":" + std::to_string(number), conditions.empty() ? "" : conditions.back(), i > comment ? trim(line) : "", i > comment, cmake, list});
+            if (i < command.size() && (command[i] == "function" || command[i] == "macro")) {
+                std::string name = tok;
+                std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                ownCommands_.insert(name);
+            }
+            if (tok.size() >= 4 && !(list && plainList(rel) && !aloneOnLine(line, i, e)))
+                tokens_.push_back({tok, path, rel + ":" + std::to_string(number), conditions.empty() ? "" : conditions.back(), i > comment ? trim(line) : "", i > comment, cmake, list, i < command.size() ? command[i] : ""});
             i = e;
         }
     }
@@ -103,6 +198,7 @@ void BuildFiles::readGlobs(const std::string& rel, const std::vector<std::string
             if (std::isspace(static_cast<unsigned char>(c)) || c == '"') { if (!word.empty()) words.push_back(word); word.clear(); }
             else word += c;
         }
+        if (!aux && !words.empty() && feedsOnlyTools(code, words[0])) continue;
         for (std::size_t w = 0; w < words.size(); ++w) {
             if (aux ? w != 0 : w == 0) continue;  // the output variable
             std::string p = words[w];
@@ -112,10 +208,24 @@ void BuildFiles::readGlobs(const std::string& rel, const std::vector<std::string
             if (std::regex_search(p, here)) p = dir + std::regex_replace(p, here, "");
             else if (std::regex_search(p, root)) p = std::regex_replace(p, root, "");
             else if (p[0] != '$' && p[0] != '/') p = dir + p;
+            const bool placed = p[0] != '$';
             p = std::regex_replace(p, var, "*");
+            // "${dir}/*.*" could mean any file of any directory. It is no sign of this one.
+            static const std::regex sources(R"([^/]*\.(c|cc|cpp|cxx|c\+\+|C|h|hpp|cu|mm|c\*|\[[^\]]*\][a-z+]*)$)");
+            if (!placed && !std::regex_search(p, sources)) continue;
             globs_.push_back({p, m[2].matched, rel + ":" + std::to_string(n + 1), conditions[n]});
         }
     }
+}
+
+// a/CMakeLists.txt that says util_test.cpp means a/util_test.cpp if there is one,
+// and not b/util_test.cpp.
+bool BuildFiles::aboutAnother(const Token& t, const std::string& sourceFile, bool full) const {
+    if (t.path[0] == '/') return false;  // the rest of ${SOME_DIR}/util_test.cpp
+    const fs::path here = fs::path(t.where.substr(0, t.where.rfind(':'))).parent_path();
+    const std::string meant = (here / (t.path + (full ? "" : fs::path(sourceFile).extension().string()))).lexically_normal().generic_string();
+    std::error_code ec;
+    return meant != sourceFile && fs::is_regular_file(root_ / meant, ec);
 }
 
 Mention BuildFiles::find(const std::string& sourceFile) const {
@@ -130,8 +240,9 @@ Mention BuildFiles::find(const std::string& sourceFile) const {
         // Prose in a comment may use the stem as a plain word.
         if (t.commented && t.list) continue;
         if (t.commented && !full && stem.find('_') == stem.npos) continue;
+        if (!full && t.cmake && !t.commented && (targets_.count(stem) || (namesOnlyTargets(t.command) && !ownCommands_.count(t.command)))) continue;
         const auto kind = t.commented ? Mention::Kind::Commented : t.cmake ? Mention::Kind::Conditional : Mention::Kind::OtherBuildSystem;
-        if (kind > best.kind) best = {kind, t.where, t.condition, t.line};
+        if (kind > best.kind && !aboutAnother(t, sourceFile, full)) best = {kind, t.where, t.condition, t.line};
     }
     if (best.kind == Mention::Kind::Conditional) return best;
     for (const auto& g : globs_) {
