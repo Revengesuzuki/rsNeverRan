@@ -1,0 +1,66 @@
+name: rsNeverRan
+description: Find C++ tests that are in no CI build
+author: Revengesuzuki
+inputs:
+  command:
+    description: record or report
+    required: true
+  build:
+    description: "record: the CMake build directory"
+    default: build
+  source:
+    description: Repository root
+    default: .
+  job:
+    description: "record: name of this build in the report"
+    default: ${{ github.job }}
+  output:
+    description: "record: file to write"
+    default: rsneverran.json
+  records:
+    description: "report: record files, one path or glob per line"
+    default: rsneverran.json
+  args:
+    description: More options for the command, one word per line
+    default: ""
+runs:
+  using: composite
+  steps:
+    - name: Build rsNeverRan
+      shell: bash
+      run: |
+        tool="$RUNNER_TEMP/rsneverran"
+        if [ ! -x "$tool/rsneverran" ]; then
+          cmake -S "$GITHUB_ACTION_PATH" -B "$tool" -DRSNR_TESTS=OFF -DCMAKE_BUILD_TYPE=Release > /dev/null
+          cmake --build "$tool" --parallel 4 > /dev/null
+        fi
+    - name: Run rsNeverRan
+      shell: bash
+      env:
+        RSNR_COMMAND: ${{ inputs.command }}
+        RSNR_BUILD: ${{ inputs.build }}
+        RSNR_SOURCE: ${{ inputs.source }}
+        RSNR_JOB: ${{ inputs.job }}
+        RSNR_OUTPUT: ${{ inputs.output }}
+        RSNR_RECORDS: ${{ inputs.records }}
+        RSNR_ARGS: ${{ inputs.args }}
+      run: |
+        args=()
+        while IFS= read -r word; do
+          if [ -n "$word" ]; then args+=("$word"); fi
+        done <<< "$RSNR_ARGS"
+        case "$RSNR_COMMAND" in
+          record)
+            args=(record --build "$RSNR_BUILD" --source "$RSNR_SOURCE" --job "$RSNR_JOB" -o "$RSNR_OUTPUT" ${args[@]+"${args[@]}"}) ;;
+          report)
+            args=(report --source "$RSNR_SOURCE" --github ${args[@]+"${args[@]}"})
+            while IFS= read -r pattern; do
+              if [ -z "$pattern" ]; then continue; fi
+              # A pattern that matches nothing is passed on and fails as a missing file.
+              while IFS= read -r file; do args+=("$file"); done < <(compgen -G "$pattern" || printf '%s\n' "$pattern")
+            done <<< "$RSNR_RECORDS" ;;
+          *)
+            echo "command must be record or report" >&2
+            exit 2 ;;
+        esac
+        "$RUNNER_TEMP/rsneverran/rsneverran" "${args[@]}"
