@@ -12,11 +12,12 @@ namespace {
 constexpr const char* kUsage = R"(rsneverran: find C++ tests that are in no build
 
   rsneverran record --build DIR [options] -o FILE
-      Look at one finished CMake + Ninja build and write down what it did with
-      every GoogleTest and Catch2 test in the source.
+      Look at one finished CMake build and write down what it did with every
+      GoogleTest, Catch2, doctest and Boost.Test case in the source.
 
       --source DIR        repository root (default: CMake's source directory)
       --job NAME          name of this build in the report
+      --config NAME       which configuration, if the build directory has several
       --direct NAME       CI starts this test binary without CTest (repeatable)
       --ctest-arg ARG     pass ARG to ctest, for example -L or unit (repeatable)
       --exclude DIR       leave out a directory (repeatable)
@@ -71,6 +72,7 @@ int record(Args a) {
         if (f == "--build") o.build = a.value();
         else if (f == "--source") o.source = a.value();
         else if (f == "--job") o.job = a.value();
+        else if (f == "--config") o.configuration = a.value();
         else if (f == "--direct") o.direct.push_back(a.value());
         else if (f == "--ctest-arg") o.ctestArgs.push_back(a.value());
         else if (f == "--exclude") o.scan.exclude.push_back(cleanDir(a.value()));

@@ -20,7 +20,13 @@ const std::map<std::string, int, std::less<>> kCatch{
     {"TEMPLATE_TEST_CASE_METHOD", 1}, {"TEMPLATE_TEST_CASE_METHOD_SIG", 1},
     {"TEMPLATE_PRODUCT_TEST_CASE_METHOD", 1}, {"TEMPLATE_PRODUCT_TEST_CASE_METHOD_SIG", 1},
     {"TEMPLATE_LIST_TEST_CASE_METHOD", 1},
-    {"TEST_CASE_TEMPLATE", 0}, {"TEST_CASE_FIXTURE", 1},  // doctest
+    // doctest, which has TEST_CASE and SCENARIO as well
+    {"TEST_CASE_TEMPLATE", 0}, {"TEST_CASE_TEMPLATE_DEFINE", 0}, {"SCENARIO_TEMPLATE", 0}, {"SCENARIO_TEMPLATE_DEFINE", 0}, {"TEST_CASE_FIXTURE", 1},
+};
+
+const std::map<std::string, int, std::less<>> kBoost{
+    {"BOOST_AUTO_TEST_CASE", 0}, {"BOOST_FIXTURE_TEST_CASE", 0}, {"BOOST_AUTO_TEST_CASE_TEMPLATE", 0}, {"BOOST_FIXTURE_TEST_CASE_TEMPLATE", 0},
+    {"BOOST_DATA_TEST_CASE", 0}, {"BOOST_DATA_TEST_CASE_F", 1},
 };
 
 // Walks the text once and keeps a line counter.
@@ -156,9 +162,12 @@ private:
         for (std::string_view p : {"CATCH_", "DOCTEST_"}) if (startsWith(bare, p)) bare.remove_prefix(p.size());
         const bool g = kGtest.count(id) > 0;
         const auto c = kCatch.find(bare);
+        const auto boost = kBoost.find(id);
+        const bool suite = id == "BOOST_AUTO_TEST_SUITE" || id == "BOOST_FIXTURE_TEST_SUITE";
+        if (id == "BOOST_AUTO_TEST_SUITE_END" && !suites_.empty()) suites_.pop_back();
         std::size_t k = after;
         while (at(k) == ' ' || at(k) == '\t') ++k;
-        if ((!g && c == kCatch.end()) || at(k) != '(') { i_ = after; return; }
+        if ((!g && !suite && c == kCatch.end() && boost == kBoost.end()) || at(k) != '(') { i_ = after; return; }
 
         const int startLine = line_;
         std::vector<std::string> args(1);
@@ -179,6 +188,8 @@ private:
         for (auto& a : args) a = trim(a);
         advance(e + 1);
         const int endLine = line_;
+
+        if (suite) { suites_.push_back(args[0]); return; }
 
         // A test has a body. Without one it is a call or a declaration.
         std::size_t b = i_;
@@ -201,15 +212,41 @@ private:
             t.name = args[1];
             auto plain = [](const std::string& s) { return !s.empty() && std::all_of(s.begin(), s.end(), identChar); };
             t.literalName = plain(t.suite) && plain(t.name);
+        } else if (boost != kBoost.end()) {
+            const auto n = static_cast<std::size_t>(boost->second);
+            if (args.size() <= n || args[n].empty()) return;
+            t.framework = Framework::BoostTest;
+            for (const auto& s : suites_) t.name += s + "/";
+            t.name += args[n];
+            t.literalName = std::all_of(t.name.begin(), t.name.end(), [](char x) { return identChar(x) || x == '/'; });
+            for (std::size_t a = n + 1; a < args.size(); ++a) if (startsWith(args[a], "*")) t.tags += args[a];
         } else {
             auto n = static_cast<std::size_t>(c->second);
+            std::string decorators;
+            if (args.size() > n) decorators = cutDecorators(args[n]);
             if (args.size() > n) t.literalName = unquote(args[n], t.name, &t.pattern) && !t.name.empty();
             else t.literalName = false;
             if (t.literalName || t.name.size() < 4) t.pattern.clear();
-            if (args.size() > n + 1) unquote(args[n + 1], t.tags);
+            if (!decorators.empty()) t.tags = decorators;
+            else if (args.size() > n + 1) unquote(args[n + 1], t.tags);
             if (startsWith(bare, "SCENARIO")) t.name = "Scenario: " + t.name;
         }
         result_.tests.push_back(std::move(t));
+    }
+
+    // doctest: "name" * doctest::skip() * doctest::timeout(1)
+    static std::string cutDecorators(std::string& a) {
+        bool quoted = false;
+        for (std::size_t k = 0; k < a.size() && a[0] == '"'; ++k) {
+            if (quoted && a[k] == '\\') ++k;
+            else if (a[k] == '"') quoted = !quoted;
+            else if (!quoted && a[k] == '*') {
+                const std::string rest = trim(std::string_view(a).substr(k + 1));
+                a = trim(std::string_view(a).substr(0, k));
+                return rest;
+            }
+        }
+        return "";
     }
 
     // Joins adjacent literals. False if anything but literals is in there.
@@ -242,6 +279,7 @@ private:
     int line_ = 1;
     bool lineStart_ = true;
     std::vector<std::pair<int, std::string>> guards_;
+    std::vector<std::string> suites_;  // open Boost.Test suites
     ScannedFile result_;
 };
 
@@ -337,9 +375,14 @@ const char* frameworkName(Framework f) {
         case Framework::GoogleTest: return "GoogleTest";
         case Framework::Catch2: return "Catch2";
         case Framework::Doctest: return "doctest";
+        case Framework::BoostTest: return "Boost.Test";
         default: return "unknown framework";
     }
 }
+
+bool supported(Framework f) { return f != Framework::Unknown; }
+
+bool SourceTest::needsInstance() const { return macro == "TEST_P" || macro == "TYPED_TEST_P" || endsWith(macro, "_DEFINE"); }
 
 bool SourceTest::parametrised() const {
     return macro == "TEST_P" || startsWith(macro, "TYPED_") || macro.find("TEMPLATE") != macro.npos;
@@ -347,7 +390,8 @@ bool SourceTest::parametrised() const {
 
 bool SourceTest::switchedOff() const {
     if (!suite.empty()) return startsWith(suite, "DISABLED_") || startsWith(name, "DISABLED_");
-    return tags.find("[.") != tags.npos || tags.find("[!benchmark]") != tags.npos || tags.find("[!hide]") != tags.npos;
+    return tags.find("[.") != tags.npos || tags.find("[!benchmark]") != tags.npos || tags.find("[!hide]") != tags.npos
+           || tags.find("skip()") != tags.npos || tags.find("skip(true)") != tags.npos || tags.find("disabled()") != tags.npos;
 }
 
 bool wildcardMatch(std::string_view pat, std::string_view s) {
@@ -433,6 +477,7 @@ SourceTree scanTree(const fs::path& root, const ScanOptions& options) {
             }
         }
         for (auto& t : f.tests) {
+            if (t.framework == Framework::BoostTest) continue;  // the macro says it
             // A project that defines its own TEST() and never reaches a framework is not ours to judge.
             if (!t.suite.empty()) t.framework = found.count(Framework::GoogleTest) ? Framework::GoogleTest : Framework::Unknown;
             else if (startsWith(t.macro, "DOCTEST_") || (found.count(Framework::Doctest) && !found.count(Framework::Catch2))) t.framework = Framework::Doctest;

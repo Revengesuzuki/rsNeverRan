@@ -22,14 +22,14 @@ struct RunResult {
     int code = -1;          // exit code; after a signal 128 + its number
     bool started = false;
     bool timedOut = false;
-    std::string out;        // stdout only
+    std::string out;        // stdout, and stderr if asked for
 };
 
 // Changes to the environment of a program. No value means the variable is removed.
 using Environment = std::vector<std::pair<std::string, std::optional<std::string>>>;
 
 RunResult run(const std::vector<std::string>& argv, const fs::path& cwd,
-              std::chrono::seconds timeout = std::chrono::seconds(120), const Environment& env = {});
+              std::chrono::seconds timeout = std::chrono::seconds(120), const Environment& env = {}, bool withErrors = false);
 
 std::string systemName();                 // "Linux x86_64"
 bool isExecutable(const fs::path& p);
