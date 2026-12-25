@@ -1,0 +1,376 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "scan.h"
+
+#include <algorithm>
+#include <cctype>
+#include <deque>
+
+namespace rsnr {
+namespace {
+
+bool identChar(char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; }
+
+const std::set<std::string, std::less<>> kGtest{"TEST", "TEST_F", "TEST_P", "GTEST_TEST", "TYPED_TEST", "TYPED_TEST_P"};
+
+// Macro name -> index of the test name argument.
+const std::map<std::string, int, std::less<>> kCatch{
+    {"TEST_CASE", 0}, {"SCENARIO", 0}, {"TEMPLATE_TEST_CASE", 0}, {"TEMPLATE_TEST_CASE_SIG", 0},
+    {"TEMPLATE_PRODUCT_TEST_CASE", 0}, {"TEMPLATE_PRODUCT_TEST_CASE_SIG", 0}, {"TEMPLATE_LIST_TEST_CASE", 0},
+    {"TEST_CASE_METHOD", 1}, {"SCENARIO_METHOD", 1}, {"TEST_CASE_PERSISTENT_FIXTURE", 1},
+    {"TEMPLATE_TEST_CASE_METHOD", 1}, {"TEMPLATE_TEST_CASE_METHOD_SIG", 1},
+    {"TEMPLATE_PRODUCT_TEST_CASE_METHOD", 1}, {"TEMPLATE_PRODUCT_TEST_CASE_METHOD_SIG", 1},
+    {"TEMPLATE_LIST_TEST_CASE_METHOD", 1},
+    {"TEST_CASE_TEMPLATE", 0}, {"TEST_CASE_FIXTURE", 1},  // doctest
+};
+
+// Walks the text once and keeps a line counter.
+class Scanner {
+public:
+    Scanner(std::string file, std::string_view s) : file_(std::move(file)), s_(s) {}
+
+    ScannedFile go() {
+        while (i_ < s_.size()) step();
+        return std::move(result_);
+    }
+
+private:
+    char at(std::size_t k) const { return k < s_.size() ? s_[k] : '\0'; }
+
+    void advance(std::size_t to) {
+        to = std::min(to, s_.size());
+        line_ += static_cast<int>(std::count(s_.begin() + static_cast<std::ptrdiff_t>(i_), s_.begin() + static_cast<std::ptrdiff_t>(to), '\n'));
+        i_ = to;
+    }
+
+    // End of the comment, literal or raw string that starts at k; k itself if none does.
+    std::size_t skipToken(std::size_t k) const {
+        char c = at(k);
+        if (c == '/' && at(k + 1) == '/') {
+            while (k < s_.size() && s_[k] != '\n') k += (s_[k] == '\\' && at(k + 1) == '\n') ? 2 : 1;
+            return k;
+        }
+        if (c == '/' && at(k + 1) == '*') {
+            auto e = s_.find("*/", k + 2);
+            return e == s_.npos ? s_.size() : e + 2;
+        }
+        if (c == '"') {
+            if (k > 0 && s_[k - 1] == 'R' && rawPrefix(k - 1)) {
+                auto open = s_.find('(', k);
+                if (open != s_.npos && open - k <= 17) {
+                    std::string end = ")" + std::string(s_.substr(k + 1, open - k - 1)) + "\"";
+                    auto e = s_.find(end, open);
+                    return e == s_.npos ? s_.size() : e + end.size();
+                }
+            }
+            return quoted(k, '"');
+        }
+        if (c == '\'') {
+            if (k > 0 && std::isxdigit(static_cast<unsigned char>(s_[k - 1])) && std::isxdigit(static_cast<unsigned char>(at(k + 1))) && inNumber(k)) return k + 1;
+            return quoted(k, '\'');
+        }
+        return k;
+    }
+    // R, uR, UR, LR or u8R, not the tail of a longer identifier.
+    bool rawPrefix(std::size_t r) const {
+        std::size_t b = r;
+        while (b > 0 && identChar(s_[b - 1])) --b;
+        auto p = s_.substr(b, r - b);
+        return p.empty() || p == "u" || p == "U" || p == "L" || p == "u8";
+    }
+    bool inNumber(std::size_t k) const {  // 1'000'000
+        std::size_t b = k;
+        while (b > 0 && (identChar(s_[b - 1]) || s_[b - 1] == '\'')) --b;
+        return std::isdigit(static_cast<unsigned char>(at(b)));
+    }
+    std::size_t quoted(std::size_t k, char q) const {
+        for (++k; k < s_.size() && s_[k] != q; ++k) {
+            if (s_[k] == '\n') return k;
+            if (s_[k] == '\\') ++k;
+        }
+        return std::min(k + 1, s_.size());
+    }
+
+    void step() {
+        char c = s_[i_];
+        if (c == '\n') { lineStart_ = true; advance(i_ + 1); return; }
+        if (std::isspace(static_cast<unsigned char>(c))) { ++i_; return; }
+        if (c == '#' && lineStart_) { directive(); return; }
+        lineStart_ = false;
+        if (auto e = skipToken(i_); e != i_) { advance(e); return; }
+        if (identChar(c)) {
+            std::size_t e = i_;
+            while (identChar(at(e))) ++e;
+            // foo.TEST(...) and ns::TEST(...) are ordinary calls
+            char before = i_ ? s_[i_ - 1] : '\0';
+            if (before != '.' && before != ':' && before != '>') macro(std::string(s_.substr(i_, e - i_)), e);
+            else i_ = e;
+            return;
+        }
+        ++i_;
+    }
+
+    void directive() {
+        const int line = line_;
+        std::string text;
+        std::size_t k = i_ + 1;
+        while (k < s_.size() && s_[k] != '\n') {
+            if (s_[k] == '\\' && (at(k + 1) == '\n' || (at(k + 1) == '\r' && at(k + 2) == '\n'))) {
+                k += at(k + 1) == '\r' ? 3 : 2;
+                text += ' ';
+            } else if (s_[k] == '/' && (at(k + 1) == '/' || at(k + 1) == '*')) {
+                k = skipToken(k);
+                text += ' ';
+            } else if (s_[k] == '"') {
+                auto e = skipToken(k);
+                text += s_.substr(k, e - k);
+                k = e;
+            } else text += s_[k++];
+        }
+        advance(k);
+        text = trim(text);
+        auto cut = std::find_if(text.begin(), text.end(), [](char ch) { return !identChar(ch); });
+        std::string word(text.begin(), cut), rest = trim(std::string_view(text).substr(word.size()));
+
+        if (word == "if" || word == "ifdef" || word == "ifndef") guards_.push_back({line, "#" + word + " " + rest});
+        else if (word == "elif" || word == "elifdef" || word == "elifndef") {
+            if (!guards_.empty()) guards_.back() = {line, "#" + word + " " + rest};
+        } else if (word == "else") {
+            if (!guards_.empty()) guards_.back() = {line, "#else of " + guards_.back().second};
+        } else if (word == "endif") {
+            if (!guards_.empty()) guards_.pop_back();
+        } else if (word == "include" && rest.size() > 2) {
+            auto e = rest.find_first_of(">\"", 1);
+            if (e != rest.npos) result_.includes.push_back(rest.substr(1, e - 1));
+        } else if (word == "define") {
+            for (auto m : {"TEST(", "TEST_F(", "TEST_CASE("})
+                if (startsWith(rest, m)) result_.definesTestMacro = true;
+        }
+    }
+
+    void macro(const std::string& id, std::size_t after) {
+        std::string_view bare = id;
+        for (std::string_view p : {"CATCH_", "DOCTEST_"}) if (startsWith(bare, p)) bare.remove_prefix(p.size());
+        const bool g = kGtest.count(id) > 0;
+        const auto c = kCatch.find(bare);
+        std::size_t k = after;
+        while (at(k) == ' ' || at(k) == '\t') ++k;
+        if ((!g && c == kCatch.end()) || at(k) != '(') { i_ = after; return; }
+
+        const int startLine = line_;
+        std::vector<std::string> args(1);
+        int depth = 0;
+        std::size_t e = k;
+        for (; e < s_.size(); ++e) {
+            char x = s_[e];
+            if (auto t = skipToken(e); t != e) {
+                if (x == '"' || x == '\'') args.back() += s_.substr(e, t - e);
+                e = t - 1;
+                continue;
+            }
+            if (x == '(' || x == '{' || x == '[') { if (depth++) args.back() += x; continue; }
+            if (x == ')' || x == '}' || x == ']') { if (--depth == 0) break; args.back() += x; continue; }
+            if (x == ',' && depth == 1) { args.emplace_back(); continue; }
+            args.back() += x == '\n' || x == '\r' ? ' ' : x;
+        }
+        for (auto& a : args) a = trim(a);
+        advance(e + 1);
+        const int endLine = line_;
+
+        // A test has a body. Without one it is a call or a declaration.
+        std::size_t b = i_;
+        while (b < s_.size()) {
+            if (std::isspace(static_cast<unsigned char>(s_[b]))) { ++b; continue; }
+            if (auto t = skipToken(b); t != b && s_[b] == '/') { b = t; continue; }
+            break;
+        }
+        if (at(b) != '{') return;
+
+        SourceTest t;
+        t.file = file_;
+        t.line = startLine;
+        t.endLine = endLine;
+        t.macro = id;
+        if (!guards_.empty()) t.guard = std::to_string(guards_.back().first) + ":" + guards_.back().second;
+        if (g) {
+            if (args.size() != 2) return;
+            t.suite = args[0];
+            t.name = args[1];
+            auto plain = [](const std::string& s) { return !s.empty() && std::all_of(s.begin(), s.end(), identChar); };
+            t.literalName = plain(t.suite) && plain(t.name);
+        } else {
+            auto n = static_cast<std::size_t>(c->second);
+            if (args.size() > n) t.literalName = unquote(args[n], t.name) && !t.name.empty();
+            else t.literalName = false;
+            if (args.size() > n + 1) unquote(args[n + 1], t.tags);
+            if (startsWith(bare, "SCENARIO")) t.name = "Scenario: " + t.name;
+        }
+        result_.tests.push_back(std::move(t));
+    }
+
+    // Joins adjacent literals. False if anything but literals is in there.
+    static bool unquote(const std::string& a, std::string& out) {
+        bool clean = true;
+        std::size_t k = 0;
+        while (k < a.size()) {
+            if (std::isspace(static_cast<unsigned char>(a[k]))) { ++k; continue; }
+            if (a[k] != '"') { clean = false; ++k; continue; }
+            for (++k; k < a.size() && a[k] != '"'; ++k) {
+                if (a[k] != '\\' || k + 1 >= a.size()) { out += a[k]; continue; }
+                char e = a[++k];
+                if (e == 'n') out += '\n';
+                else if (e == 't') out += '\t';
+                else if (e == '"' || e == '\\' || e == '\'' || e == '?') out += e;
+                else { out += '\\'; out += e; clean = false; }
+            }
+            ++k;
+        }
+        return clean;
+    }
+
+    std::string file_;
+    std::string_view s_;
+    std::size_t i_ = 0;
+    int line_ = 1;
+    bool lineStart_ = true;
+    std::vector<std::pair<int, std::string>> guards_;
+    ScannedFile result_;
+};
+
+bool cxxFile(const fs::path& p) {
+    static const std::set<std::string> ext{".cc", ".cpp", ".cxx", ".c++", ".C", ".h", ".hh", ".hpp", ".hxx", ".inc", ".inl", ".ipp", ".tpp", ".cu", ".mm"};
+    return ext.count(p.extension().string()) > 0;
+}
+
+bool vendoredName(std::string n) {
+    std::transform(n.begin(), n.end(), n.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    n.erase(std::remove_if(n.begin(), n.end(), [](char c) { return c == '_' || c == '-'; }), n.end());
+    static const std::set<std::string> names{"thirdparty", "3rdparty", "external", "externals", "extern", "vendor", "vendored",
+                                             "submodules", "subprojects", "nodemodules", "deps", "gtest", "gmock", "catch", "catch2"};
+    return names.count(n) > 0 || startsWith(n, "googletest") || startsWith(n, "googlemock");
+}
+
+std::vector<std::string> submodulePaths(const fs::path& root) {
+    std::vector<std::string> v;
+    std::error_code ec;
+    if (!fs::exists(root / ".gitmodules", ec)) return v;
+    for (const auto& l : splitLines(readFile(root / ".gitmodules"))) {
+        std::string t = trim(l);
+        if (startsWith(t, "path") && t.find('=') != t.npos) v.push_back(trim(std::string_view(t).substr(t.find('=') + 1)));
+    }
+    return v;
+}
+
+// Decides which framework a file's macros belong to by following its includes.
+// Quoted includes are matched to files in the tree by path suffix.
+class IncludeGraph {
+public:
+    explicit IncludeGraph(const std::map<std::string, ScannedFile>& files) : files_(files) {
+        for (const auto& [name, f] : files) byBase_[name.substr(name.rfind('/') + 1)].push_back(name);
+    }
+
+    std::set<Framework> reach(const std::string& start, bool& ownMacro) const {
+        std::set<Framework> found;
+        std::set<std::string> seen{start};
+        std::deque<std::string> todo{start};
+        while (!todo.empty() && seen.size() < 4000) {
+            const std::string at = todo.front();
+            const ScannedFile& f = files_.at(at);
+            todo.pop_front();
+            if (f.definesTestMacro) ownMacro = true;
+            for (const auto& inc : f.includes) {
+                const std::string base = inc.substr(inc.rfind('/') + 1);
+                if (base == "gtest.h" || base == "gmock.h" || startsWith(base, "gtest-") || startsWith(base, "gmock-")) { found.insert(Framework::GoogleTest); continue; }
+                if (startsWith(inc, "catch2/") || base == "catch.hpp" || startsWith(base, "catch_")) { found.insert(Framework::Catch2); continue; }
+                if (startsWith(base, "doctest")) { found.insert(Framework::Doctest); continue; }
+                auto it = byBase_.find(base);
+                if (it == byBase_.end()) continue;
+                std::string tail = inc;
+                while (startsWith(tail, "../") || startsWith(tail, "./")) tail.erase(0, tail.find('/') + 1);
+                for (const auto& c : it->second)
+                    if ((c == tail || endsWith(c, "/" + tail)) && seen.insert(c).second) todo.push_back(c);
+            }
+        }
+        return found;
+    }
+
+private:
+    const std::map<std::string, ScannedFile>& files_;
+    std::map<std::string, std::vector<std::string>> byBase_;
+};
+
+}  // namespace
+
+const char* frameworkName(Framework f) {
+    switch (f) {
+        case Framework::GoogleTest: return "GoogleTest";
+        case Framework::Catch2: return "Catch2";
+        case Framework::Doctest: return "doctest";
+        default: return "unknown framework";
+    }
+}
+
+bool SourceTest::parametrised() const {
+    return macro == "TEST_P" || startsWith(macro, "TYPED_") || macro.find("TEMPLATE") != macro.npos;
+}
+
+bool SourceTest::switchedOff() const {
+    if (!suite.empty()) return startsWith(suite, "DISABLED_") || startsWith(name, "DISABLED_");
+    return tags.find("[.") != tags.npos || tags.find("[!benchmark]") != tags.npos || tags.find("[!hide]") != tags.npos;
+}
+
+ScannedFile scanText(const std::string& file, std::string_view text) { return Scanner(file, text).go(); }
+
+std::size_t SourceTree::testCount(Framework f) const {
+    std::size_t n = 0;
+    for (const auto& [_, file] : files)
+        n += static_cast<std::size_t>(std::count_if(file.tests.begin(), file.tests.end(), [&](const SourceTest& t) { return t.framework == f; }));
+    return n;
+}
+
+SourceTree scanTree(const fs::path& root, const ScanOptions& options) {
+    SourceTree tree;
+    std::set<std::string> drop(options.exclude.begin(), options.exclude.end());
+    const std::set<std::string> keep(options.include.begin(), options.include.end());
+    std::set<std::string> modules;
+    for (auto& m : submodulePaths(root)) modules.insert(m);
+
+    for (auto it = fs::recursive_directory_iterator(root, fs::directory_options::skip_permission_denied); it != fs::recursive_directory_iterator(); ++it) {
+        const auto rel = it->path().lexically_relative(root).generic_string();
+        if (it->is_symlink()) {
+            if (it->is_directory()) it.disable_recursion_pending();
+            continue;
+        }
+        if (it->is_directory()) {
+            const auto name = it->path().filename().string();
+            const bool foreign = modules.count(rel) || vendoredName(name);
+            if (name == ".git" || it->path() == options.skip || fs::exists(it->path() / "CMakeCache.txt")) it.disable_recursion_pending();
+            else if (drop.count(rel) || (foreign && !keep.count(rel))) {
+                tree.skippedDirs.push_back(rel);
+                it.disable_recursion_pending();
+            }
+            continue;
+        }
+        if (!it->is_regular_file() || !cxxFile(it->path())) continue;
+        const std::string text = readFile(it->path());
+        ScannedFile f = scanText(rel, text);
+        if (!f.tests.empty()) f.hash = textHash(text);
+        tree.files.emplace(rel, std::move(f));
+    }
+
+    const IncludeGraph graph(tree.files);
+    for (auto& [name, f] : tree.files) {
+        if (f.tests.empty()) continue;
+        bool own = false;
+        const auto found = graph.reach(name, own);
+        for (auto& t : f.tests) {
+            // A project that defines its own TEST() and never reaches a framework is not ours to judge.
+            if (!t.suite.empty()) t.framework = found.count(Framework::GoogleTest) ? Framework::GoogleTest : Framework::Unknown;
+            else if (startsWith(t.macro, "DOCTEST_") || (found.count(Framework::Doctest) && !found.count(Framework::Catch2))) t.framework = Framework::Doctest;
+            else t.framework = found.count(Framework::Catch2) ? Framework::Catch2 : Framework::Unknown;
+        }
+    }
+    std::sort(tree.skippedDirs.begin(), tree.skippedDirs.end());
+    return tree;
+}
+
+}  // namespace rsnr

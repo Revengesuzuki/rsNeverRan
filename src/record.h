@@ -1,0 +1,65 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+#include <string>
+#include <vector>
+
+#include "json.h"
+#include "scan.h"
+
+namespace rsnr {
+
+// What one build did with one test, best outcome first.
+enum class State {
+    Runs,         // listed by a test binary, and by CTest when the build uses CTest
+    Off,          // DISABLED_, hidden tag, or DISABLED in CTest
+    NotInCTest,   // listed by a binary that CTest does not start
+    NotLinked,    // compiled, but the object never reached a binary
+    CompiledOut,  // file compiled, test removed by #if
+    Unclear,      // we cannot tell
+    NotBuilt,     // its target exists but was not built
+    NotCompiled,  // no target of this build reads the file
+};
+const char* stateId(State s);
+State stateFromId(const std::string& id);  // throws CannotCheck
+
+struct RecordedTest {
+    std::string file;
+    int line = 0;
+    std::string name;
+    Framework framework = Framework::Unknown;
+    State state = State::NotCompiled;
+    std::string evidence;
+};
+
+struct Record {
+    std::string job;
+    std::string system;
+    bool usesCTest = false;
+    std::vector<std::string> notes;
+    std::vector<std::string> skippedDirs;
+    std::map<std::string, std::string> hashes;  // test file -> text hash
+    std::vector<RecordedTest> tests;
+
+    Json toJson() const;
+    static Record fromJson(const Json& j, const std::string& where);
+};
+
+struct RecordOptions {
+    fs::path build;
+    fs::path source;                   // empty: CMake's source directory
+    std::string job;
+    std::vector<std::string> direct;   // binaries CI starts without CTest
+    std::vector<std::string> ctestArgs;
+    std::chrono::seconds listTimeout{60};
+    ScanOptions scan;
+};
+
+// Throws CannotCheck if the build is unfinished or not a CMake + Ninja build.
+Record makeRecord(RecordOptions options);
+
+// Exposed for tests.
+bool gtestFilterMatches(const std::string& filter, const std::string& name);
+std::string plainGtestName(const std::string& listed);  // Inst/Suite.Name/0 -> Suite.Name
+bool samePath(const std::string& sourceFile, const std::string& listedFile);
+
+}  // namespace rsnr

@@ -1,0 +1,140 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include <cstdlib>
+#include <fstream>
+#include <iostream>
+
+#include "record.h"
+#include "report.h"
+#include "version.h"
+
+namespace {
+
+constexpr const char* kUsage = R"(rsneverran: find C++ tests that are in no build
+
+  rsneverran record --build DIR [options] -o FILE
+      Look at one finished CMake + Ninja build and write down what it did with
+      every GoogleTest and Catch2 test in the source.
+
+      --source DIR        repository root (default: CMake's source directory)
+      --job NAME          name of this build in the report
+      --direct NAME       CI starts this test binary without CTest (repeatable)
+      --ctest-arg ARG     pass ARG to ctest, for example -L or unit (repeatable)
+      --exclude DIR       leave out a directory (repeatable)
+      --include DIR       read a directory that looks like third-party code (repeatable)
+      --timeout SECONDS   how long a binary may take to list its tests (default 60)
+
+  rsneverran report --source DIR [options] RECORD...
+      Merge the records and list tests that none of the builds contains.
+
+      --allow FILE        accepted tests, one per line, with a reason after #
+      --strict            also fail on tests behind #if or a CMake condition
+      --all               print every test, not only the findings
+      --json FILE         write the result as JSON
+      --github            print GitHub annotations and fill the step summary
+
+Exit codes: 0 nothing found, 1 tests in no recorded build, 2 could not check.
+)";
+
+struct Usage : std::runtime_error { using std::runtime_error::runtime_error; };
+
+class Args {
+public:
+    Args(int argc, char** argv) : v_(argv + 2, argv + argc) {}
+    bool next() {
+        if (i_ >= v_.size()) return false;
+        cur_ = v_[i_++];
+        return true;
+    }
+    const std::string& cur() const { return cur_; }
+    std::string value() {
+        if (i_ >= v_.size()) throw Usage(cur_ + " needs a value");
+        return v_[i_++];
+    }
+
+private:
+    std::vector<std::string> v_;
+    std::size_t i_ = 0;
+    std::string cur_;
+};
+
+std::string cleanDir(std::string d) {
+    d = rsnr::fs::path(d).lexically_normal().generic_string();
+    while (!d.empty() && d.back() == '/') d.pop_back();
+    return d;
+}
+
+int record(Args a) {
+    rsnr::RecordOptions o;
+    rsnr::fs::path out;
+    while (a.next()) {
+        const auto& f = a.cur();
+        if (f == "--build") o.build = a.value();
+        else if (f == "--source") o.source = a.value();
+        else if (f == "--job") o.job = a.value();
+        else if (f == "--direct") o.direct.push_back(a.value());
+        else if (f == "--ctest-arg") o.ctestArgs.push_back(a.value());
+        else if (f == "--exclude") o.scan.exclude.push_back(cleanDir(a.value()));
+        else if (f == "--include") o.scan.include.push_back(cleanDir(a.value()));
+        else if (f == "--timeout") {
+            const int n = std::atoi(a.value().c_str());
+            if (n < 1) throw Usage("--timeout needs a number of seconds");
+            o.listTimeout = std::chrono::seconds(n);
+        } else if (f == "-o") out = a.value();
+        else throw Usage("unknown option " + f);
+    }
+    if (o.build.empty()) throw Usage("record needs --build");
+    if (out.empty()) throw Usage("record needs -o");
+    const auto r = rsnr::makeRecord(std::move(o));
+    rsnr::writeFile(out, r.toJson().dump() + "\n");
+    std::size_t runs = 0;
+    for (const auto& t : r.tests) runs += t.state == rsnr::State::Runs;
+    std::cout << "recorded " << r.tests.size() << " tests, " << runs << " of them in this build\n";
+    for (const auto& n : r.notes) std::cout << "note: " << n << "\n";
+    return 0;
+}
+
+int report(Args a) {
+    rsnr::ReportOptions o;
+    rsnr::fs::path json;
+    bool all = false, github = false;
+    while (a.next()) {
+        const auto& f = a.cur();
+        if (f == "--source") o.source = a.value();
+        else if (f == "--allow") o.allowFile = a.value();
+        else if (f == "--strict") o.strict = true;
+        else if (f == "--all") all = true;
+        else if (f == "--json") json = a.value();
+        else if (f == "--github") github = true;
+        else if (f.size() > 1 && f[0] == '-') throw Usage("unknown option " + f);
+        else o.records.emplace_back(f);
+    }
+    if (o.source.empty()) throw Usage("report needs --source");
+    if (o.records.empty()) throw Usage("report needs at least one record");
+    const auto r = rsnr::makeReport(o);
+    std::cout << rsnr::asText(r, all);
+    if (!json.empty()) rsnr::writeFile(json, rsnr::asJson(r).dump() + "\n");
+    if (github) {
+        std::cout << rsnr::asAnnotations(r);
+        if (const char* p = std::getenv("GITHUB_STEP_SUMMARY")) std::ofstream(p, std::ios::app) << rsnr::asMarkdown(r);
+    }
+    return r.exitCode();
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    const std::string cmd = argc > 1 ? argv[1] : "";
+    try {
+        if (cmd == "record") return record(Args(argc, argv));
+        if (cmd == "report") return report(Args(argc, argv));
+        if (cmd == "--version") { std::cout << "rsneverran " << rsnr::kVersion << "\n"; return 0; }
+        if (cmd == "--help" || cmd == "-h") { std::cout << kUsage; return 0; }
+        std::cerr << kUsage;
+        return 2;
+    } catch (const Usage& e) {
+        std::cerr << "rsneverran: " << e.what() << "\nTry rsneverran --help\n";
+    } catch (const std::exception& e) {
+        std::cerr << "rsneverran: could not check: " << e.what() << "\n";
+    }
+    return 2;
+}
