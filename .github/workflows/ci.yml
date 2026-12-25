@@ -28,8 +28,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
-      - run: sudo apt-get update -q && sudo apt-get install -y -q ninja-build libgtest-dev catch2
-      - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=${{ matrix.compiler }} -DCMAKE_CXX_FLAGS=-Werror -DRSNR_REQUIRE_CATCH2=ON
+      - run: sudo apt-get update -q && sudo apt-get install -y -q ninja-build libgtest-dev catch2 doctest-dev libboost-test-dev
+      - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=${{ matrix.compiler }} -DCMAKE_CXX_FLAGS=-Werror -DRSNR_REQUIRE_ALL=ON
       - run: cmake --build build
       - run: ctest --test-dir build --output-on-failure -j4
       - uses: ./
@@ -51,8 +51,8 @@ jobs:
       HOMEBREW_NO_INSTALL_CLEANUP: 1
     steps:
       - uses: actions/checkout@v7
-      - run: brew install -q ninja googletest catch2
-      - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DRSNR_REQUIRE_CATCH2=ON
+      - run: brew install -q ninja googletest catch2 doctest
+      - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DRSNR_REQUIRE_ALL=ON
       - run: cmake --build build
       - run: ctest --test-dir build --output-on-failure -j3
       - uses: ./
@@ -76,11 +76,14 @@ jobs:
           for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat"
           git clone -q --depth 1 -b v1.15.2 https://github.com/google/googletest ../googletest || exit /b 1
           git clone -q --depth 1 -b v3.7.1 https://github.com/catchorg/Catch2 ../catch2 || exit /b 1
+          git clone -q --depth 1 -b v2.4.12 https://github.com/doctest/doctest ../doctest || exit /b 1
           cmake -S ../googletest -B ../gt -G Ninja -DCMAKE_CXX_COMPILER=cl -DCMAKE_BUILD_TYPE=Debug -Dgtest_force_shared_crt=ON -DBUILD_GMOCK=OFF -DCMAKE_INSTALL_PREFIX=%CMAKE_PREFIX_PATH% > nul || exit /b 1
           cmake --build ../gt --target install > nul || exit /b 1
           cmake -S ../catch2 -B ../c2 -G Ninja -DCMAKE_CXX_COMPILER=cl -DCMAKE_BUILD_TYPE=Debug -DCATCH_INSTALL_DOCS=OFF -DBUILD_TESTING=OFF -DCMAKE_INSTALL_PREFIX=%CMAKE_PREFIX_PATH% > nul || exit /b 1
           cmake --build ../c2 --target install > nul || exit /b 1
-          cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=cl -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS="/EHsc /WX" -DRSNR_REQUIRE_CATCH2=ON || exit /b 1
+          cmake -S ../doctest -B ../dt -G Ninja -DCMAKE_CXX_COMPILER=cl -DDOCTEST_WITH_TESTS=OFF -DCMAKE_INSTALL_PREFIX=%CMAKE_PREFIX_PATH% > nul || exit /b 1
+          cmake --build ../dt --target install > nul || exit /b 1
+          cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=cl -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS="/EHsc /WX" -DRSNR_REQUIRE_ALL=ON || exit /b 1
           cmake --build build || exit /b 1
           ctest --test-dir build --output-on-failure -j4 || exit /b 1
       - uses: ./

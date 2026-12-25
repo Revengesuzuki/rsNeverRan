@@ -1,0 +1,28 @@
+name: Windows trial
+
+# Records other projects with Visual C++, once per generator, and compares the records.
+# Started by hand. Do not write project names into this file.
+on:
+  workflow_dispatch:
+    inputs:
+      projects:
+        description: "owner/name and CMake options, several projects separated by ;"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - shell: cmd
+        env:
+          PROJECTS: ${{ inputs.projects }}
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat"
+          cmake -S . -B ../tool -G Ninja -DCMAKE_CXX_COMPILER=cl -DCMAKE_BUILD_TYPE=Release -DRSNR_TESTS=OFF > nul || exit /b 1
+          cmake --build ../tool > nul || exit /b 1
+          "%ProgramFiles%\Git\bin\bash.exe" tests/trial.sh ../tool/rsneverran.exe
