@@ -134,6 +134,8 @@ It was run on 30 open-source projects, each built in two or three configurations
 
 All 84 were checked by hand. None of them is a false alarm: 67 are in files that no build file names, 16 are in files that are commented out, and 1 is in a binary that CTest does not start. Some of the commented-out ones have a reason written next to them, and the report prints that line.
 
+This is the second measurement. The first one had 15 false alarms in one project, and another project whose tests were only half built gave 39 more. Both rules were fixed and the same projects measured again, so expect a somewhat worse result on projects it has never seen.
+
 The trial did not measure the opposite mistake, a missing test that is not reported. The 1,217 listed tests are where to look for one. Run with `--all` to see them with their reasons.
 
 ## Licence
