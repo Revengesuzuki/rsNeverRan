@@ -1,10 +1,12 @@
 # Plan
 
-rsNeverRan compares the GoogleTest and Catch2 tests written in a repository with the tests its CI builds contain. It needs no earlier report to compare against, so it can find a test that has been missing since the day it was written.
+rsNeverRan compares the GoogleTest, Catch2, doctest and Boost.Test cases written in a repository with the tests its CI builds contain. It needs no earlier report to compare against, so it can find a test that has been missing since the day it was written.
 
 ## How it works
 
-`record` looks at one finished build. It asks Ninja which files the compiler read, asks each test binary to list its tests, and asks CTest what it would start. `report` merges the records of all CI jobs and lists the tests that none of them contains.
+`record` looks at one finished build. It finds out which files the compiler read, asks each test binary to list its tests, and asks CTest what it would start. `report` merges the records of all CI jobs and lists the tests that none of them contains.
+
+Two classes know how a build is laid out. `build_ninja.cpp` asks Ninja (`-t deps`, `-t query`, `-n`) and handles Multi-Config as one configuration at a time. `build_make.cpp` reads what CMake wrote for make: `DependInfo.cmake`, the `.d` files, `build.make` and `Makefile2`. Both fill the same `BuildGraph`, and everything after that is shared.
 
 One build is not enough evidence. In a trial on 17 projects, a plain comparison with a single Linux build gave 626 differences. Most of the ones checked by hand were for another system, processor or C++ version. That is why records are merged, and why a test behind `#if` or a CMake condition is listed but does not fail the run unless `--strict` is given.
 
@@ -47,13 +49,16 @@ Missed tests: 193 cases made on purpose in 15 projects of the second trial, none
 
 ## State and next steps
 
-0.2.0 is out (25 December). 70 tests pass on Linux with GCC and Clang, on macOS, and on Windows with Visual C++ and MinGW.
+0.3.0 is out (26 December). 131 tests pass on Linux with GCC and Clang, and 130 on macOS and on Windows with Visual C++. New since 0.2.0: Makefile generators, Ninja Multi-Config, doctest, Boost.Test, a trial on Windows.
 
-1. Makefile generators. `record` gets everything from Ninja (`-t deps`, `-t query`, `-n`), so this needs a second source for the same facts: `compiler_depend.internal`, `link.txt` and `make -n`. Most projects in the trial do not use Ninja in CI and would have to add `-G Ninja` first.
-2. Ninja Multi-Config. Common on Windows.
-3. A record on a real Windows project. So far only the test suite and this repository were recorded there.
-4. doctest and Boost.Test, if time is left. Bazel and Meson are not planned.
-5. From 21 January only audit and bug fixes.
+1. More false-alarm trials with doctest and Boost.Test projects. There are far fewer of them behind the current numbers than for GoogleTest and Catch2.
+2. Boost.Test on Windows and macOS. The search for a case in a Visual C++ object follows its name scheme but has not been tried.
+3. Visual Studio's own generator, if a simple source for its object lists turns up (`.tlog` files). Not planned otherwise. Bazel and Meson are not planned.
+4. From 21 January only audit and bug fixes.
+
+Third trial, 26 December: 26 projects with 10,333 tests on Linux, each built with Ninja, Ninja Multi-Config and Makefiles. No test had different results between the three. 51 tests were reported, all real; 42 of them are left out on purpose by their projects. 4 of the projects on Windows with Visual C++ and the same three kinds of generator (NMake there): no difference and no report. Two test cases written for doctest showed that a lost `SCENARIO` or `TEMPLATE_TEST_CASE` of Catch2 had been "could not be checked"; both are fixed.
+
+`tests/trial.sh` repeats such a comparison, and the workflow "Windows trial" runs it with Visual C++. The names of the projects are typed in by hand and stay in the logs of the run. Delete those runs before this repository is made public.
 
 How the trials were run: clone a project, copy the configure options of its Linux jobs, add `-G Ninja`, build all of it, `record` each build, `report` them together, then check every reported file by hand with grep over the build files and `git log -S`. A build with one failing file gives no record, so check the build log first. Names and findings stay out of this repository.
 
@@ -66,8 +71,14 @@ Windows without a runner: Wine 9 with the Windows builds of CMake and Ninja and 
 - Vendored directories and git submodules are skipped by name. The report prints what was skipped.
 - A test is matched by file and line first. Two tests with the same name in different files are two tests.
 - If CTest lists nothing, the CTest check is skipped and the report says so.
+- CMake versions tried with Makefiles: 3.16, 3.20, 3.28 and 4.5.
 - Actions run by hand and on pull requests only. A run by hand takes one system, because macOS and Windows minutes cost more.
 - A project that calls `enable_testing()` and registers nothing gets exit code 2. One of 39 projects does this and starts its test program itself; it needs `--direct`. The other choice, to say nothing, hid a missing `add_test` in every project with a single test program.
+- `make` is never started. After a first build `make -n` does not know the headers yet, and it cannot list what the compiler read. File times are compared instead, more finely than make 3.81 on macOS does with its whole seconds, for compiling, linking and CMake's own files. Other custom commands are not followed: one that never touches its output would make the build look unfinished for ever.
+- C and assembler objects count for a finished build, but their targets are left out of the record, as with Ninja.
+- With several configurations in one directory, the only one that is built is taken. If there are more, `--config` is required, because a guess could hide a test behind `#ifdef NDEBUG`.
+- A doctest program is started only if doctest's runner is in it. doctest cases may sit in the sources of an ordinary program, and that one would do its real work.
+- doctest and Boost.Test resolve or name their own filters, so an entry with a filter is asked or matched. What cannot be resolved counts as started, with a note.
 - A target name is not a mention of a source file. Only commands the project defines itself, `set`, `list` and `foreach` can turn a bare word into one.
 - A glob whose files go only to a custom target (clang-format, cppcheck) is not a mention.
 - The tool runs a binary only if it links an object that contains tests, and only to list them.
