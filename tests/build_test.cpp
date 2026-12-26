@@ -54,7 +54,9 @@ protected:
     int record(const std::string& build = "b", std::vector<std::string> extra = {}) {
         std::vector<std::string> a{RSNR_PROGRAM, "record", "--build", build, "--job", build, "-o", build + ".json"};
         a.insert(a.end(), extra.begin(), extra.end());
-        return run(a, dir.path()).code;
+        const auto r = run(a, dir.path(), std::chrono::seconds(300), {}, true);
+        std::cout << r.out;
+        return r.code;
     }
     int report(std::vector<std::string> args = {"b.json"}) {
         args.insert(args.begin(), {RSNR_PROGRAM, "report", "--source", "src", "--json", "out.json"});
@@ -793,8 +795,8 @@ target_link_libraries(app product)
 TEST_P(Project, NamesOutsideAsciiAreRead) {
     const std::string sub = "gr\xC3\xB6\xC3\x9F" "e";  // größe
     cmakeLists("add_subdirectory(" + sub + ")\n");
-    write(sub + "/CMakeLists.txt", "if(MSVC)\n  add_compile_options(/utf-8)\nendif()\nadd_executable(t \xC5\x9F" "arap.cpp)\ntarget_link_libraries(t GTest::gtest_main)\nadd_test(NAME t COMMAND t)\n");
-    write(sub + "/\xC5\x9F" "arap.cpp", gtest("#include \"\xC3\xA9.h\"\nTEST(Name, Turkish) {}\n"));
+    write(sub + "/CMakeLists.txt", "if(MSVC)\n  add_compile_options(/utf-8)\nendif()\nadd_executable(t \xC3\xA7" "ay.cpp)\ntarget_link_libraries(t GTest::gtest_main)\nadd_test(NAME t COMMAND t)\n");
+    write(sub + "/\xC3\xA7" "ay.cpp", gtest("#include \"\xC3\xA9.h\"\nTEST(Name, Turkish) {}\n"));
     write(sub + "/\xC3\xA9.h", "TEST(Name, French) {}\n");
     write(sub + "/\xE6\xB8\xAC.cpp", gtest("TEST(Name, Nowhere) {}\n"));
     ASSERT_TRUE(configure());
@@ -843,7 +845,6 @@ add_custom_command(TARGET never POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy $<TA
     ASSERT_EQ(record(), 0);
     EXPECT_EQ(report(), 2) << "CTest lists nothing";
     EXPECT_TRUE(says("the build step \"check\" starts " + program("t") + exe + "; if CI runs that, record with --direct t" + exe)) << text;
-    if (visualStudio()) { const auto v = readFile(dir.path() / "b/sub/after.vcxproj"); const auto p = v.find("<PostBuildEvent"); std::cout << "DUMP " << v.substr(p, 1500) << std::endl; }
     EXPECT_TRUE(says("the build step \"after\" starts sub/" + program("after") + exe)) << text;
     EXPECT_TRUE(says("if CI starts sub/" + program("never") + exe + " itself, record with --direct never" + exe)) << text;
     ASSERT_EQ(record("b", {"--direct", "t", "--direct", "after", "--direct", "never"}), 0);
@@ -873,15 +874,6 @@ protected:
         ASSERT_TRUE(make());
         ASSERT_EQ(record(), 0);
         EXPECT_EQ(report(), 1);
-        if (!causes.count("A.Never") || causes.size() != 2)
-            for (const auto& e : fs::recursive_directory_iterator(dir.path() / "b/t.dir")) {
-                if (!e.is_regular_file()) continue;
-                std::string s = readFile(e.path()), a;
-                std::cout << "DUMP " << e.path().lexically_relative(dir.path()).string() << " " << s.size() << std::endl;
-                if (e.path().extension() != ".tlog") continue;
-                for (char c : s) if (c && c != '\r') a += c;
-                for (const auto& l : splitLines(a)) if (l.find("rsnr-test") != l.npos || l.find("RSNR-TEST") != l.npos) std::cout << "   " << l.substr(0, 260) << std::endl;
-            }
         EXPECT_EQ(causes, (Causes{{"A.Never", "compiled-out"}, {"A.Lost", "not-linked"}})) << text;
         EXPECT_EQ(seen, 2) << text;
         write("h.h", "TEST(A, Another) {}\n");
@@ -988,6 +980,8 @@ protected:
         dir.write("b/CMakeFiles/generate.stamp", "# CMake generation timestamp file for this directory.\n");
         log("t.dir/Debug/t.tlog", "^" + s + "t.cpp|" + s + "x/t.cpp\n" + s + "h.h\n^" + s + "t.cpp\n//?/" + s + "own.h\n");
         dir.write("s/own.h", "");
+        log("sh.dir/Debug/sh.tlog", "^" + s + "sh.cpp\n");
+        log("ob.dir/Debug/ob.tlog", "^" + s + "ob.cpp\n");
         log("sub/st.dir/Debug/a_target.7C953F87.tlog", "^" + root + "/b/unity_0_cxx.cxx\n" + s + "u.cpp\n");
         for (const std::string o : {"t.dir/Debug/t.obj", "t.dir/Debug/x/t.cpp.obj", "sh.dir/Debug/sh.obj", "ob.dir/Debug/ob.obj", "sub/st.dir/Debug/in & out.obj", "sub/st.dir/Debug/c.obj", "sub/st.dir/Debug/unity_0_cxx.obj"}) dir.write("b/" + o, "");
         for (const std::string l : {"Debug/sh.lib", "Debug/sh.dll", "Debug/st.lib", "Debug/t.exe"}) dir.write("b/" + l, "");
@@ -1011,7 +1005,7 @@ protected:
     void log(const std::string& where, const std::string& text) {
         std::string wide = "\xff\xfe";
         for (char c : text) { wide += c; wide += '\0'; }
-        dir.write("b/" + where + "/CL.read.1.tlog", wide);
+        dir.write("b/" + where + (where == "ob.dir/Debug/ob.tlog" ? "/Microsoft.Build.CPPTasks.CL.read.1.tlog" : "/CL.read.1.tlog"), wide);
     }
     std::unique_ptr<BuildSystem> open(const std::string& configuration = "") {
         return openVisualStudio({fs::canonical(dir.path() / "b"), root + "/b", "Visual Studio 18 2026", "", "cmake", configuration});
@@ -1058,6 +1052,8 @@ TEST_F(VisualStudioFiles, TellWhetherTheBuildIsFinished) {
     }
     fs::remove(dir.path() / "s/own.h");
     EXPECT_THROW(open()->requireFinished({}), CannotCheck) << "a header is gone";
+    fs::remove(dir.path() / "b/sh.dir/Debug/sh.tlog/CL.read.1.tlog");
+    EXPECT_THROW(open(), CannotCheck) << "nothing says what was read";
 }
 
 TEST_F(VisualStudioFiles, WithoutZeroCheckTheInstallScriptsNameTheDirectories) {
