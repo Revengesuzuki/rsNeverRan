@@ -71,7 +71,7 @@ jobs:
       # install Ninja and your libraries, then:
       - run: cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=${{ matrix.compiler }}
       - run: cmake --build build
-      - uses: Revengesuzuki/rsNeverRan@v0.5.0
+      - uses: Revengesuzuki/rsNeverRan@v0.5.1
         with:
           command: record
           job: ${{ matrix.compiler }}
@@ -88,7 +88,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: records
-      - uses: Revengesuzuki/rsNeverRan@v0.5.0
+      - uses: Revengesuzuki/rsNeverRan@v0.5.1
         with:
           command: report
           records: records/*/rsneverran.json
@@ -126,7 +126,8 @@ A line that no longer matches anything is mentioned in the report.
 
 - Macros are not expanded. A test created by your own macro is not seen.
 - "Not in any recorded build" is about the builds you recorded. The test may run in a job you did not record or in another build system.
-- Directories with names like `third_party` or `external`, and git submodules, are skipped. The report names them. `--include DIR` reads one anyway.
+- Directories with names like `third_party` or `external`, Git submodules and directories that Git ignores are skipped. The report names them. `--include DIR` reads one anyway. Without a `git` program, ignored directories are read like the rest.
+- A test file that includes no test framework may rely on a precompiled header. If nothing compiles the file, rsNeverRan judges it by the precompiled header of the tests in its directory or the ones above. If those have none, its tests are counted as "Not checked".
 - A custom target that runs in every build, for example to write the Git version into a header, makes Ninja want to build again every time. rsNeverRan then compares the times of the files. It does not know whether the custom target would write something new.
 - With Makefiles and Visual Studio, only compiling, linking and CMake itself are checked for being up to date. If the input of another custom command changed after the build, rsNeverRan does not notice.
 - CMake before 3.20 looks for the headers of a Makefile build itself and does not understand `#if`. A test in a header that is included under a condition can then end up as "could not be checked".
@@ -175,6 +176,20 @@ For version 0.4.0, 22 projects with doctest and 26 with Boost.Test were built on
 
 All 582 were checked by hand and are real. 571 are in files that no build file names or that are commented out, and one project has 497 of them. The other 11 are left out by a filter in the project's own CTest commands. The first run reported no other tests, but it could not check 2 of the projects. One uses doctest 1.1, and one writes its Git version into a header in every build. Both work now. Two others start their test programs without CTest and need `--direct`.
 
+For version 0.5.1, 29 projects with precompiled headers were built on Linux with Ninja, most of them with CMake 4.5 and GCC 14. They use Catch2, GoogleTest and doctest.
+
+| | Tests |
+|---|---:|
+| In the source | 5,174 |
+| In the build | 4,689 |
+| Listed, not a failure | 354 |
+| Could not be checked (2 projects) | 90 |
+| Reported as failures | 41 |
+
+All 41 were checked by hand and are real: 7 are in files that no build file names or that are commented out, and CTest does not start the other 34. One of the projects that could not be checked needs a display even to list its tests. 12 projects were built a second time with Makefiles, 8 of them with Clang, and every test had the same result.
+
+This is the result after corrections, and the first run was much worse. In one project it reported 3,307 tests that are fine. 3,252 of them belong to a library that CMake had unpacked into a directory of the project that Git ignores. The other 55 are built from a pattern like `"net/*.cpp"` that the project passes to its own CMake function. Another project, without a precompiled header, starts its Catch2 tests by file name (`-#`), and all 114 were reported. One finished build was refused. It writes its version into a header in every build, and CMake had looked for C++20 modules in it.
+
 ### Missing, but not reported
 
 In 15 of these projects, tests were taken out of the build on purpose, one way at a time: a file deleted from a CMake list or commented out, an object left out by the linker, a CTest entry removed, a target not built, a test put behind `#if`.
@@ -189,6 +204,8 @@ In 15 of these projects, tests were taken out of the build on purpose, one way a
 | Not noticed | 0 |
 
 Here too, the first run was worse. It did not notice 4 cases in a project that calls `enable_testing()` in a subdirectory.
+
+In 28 of the projects with precompiled headers, a running test file of every test directory was copied under a new name that no build file has: 96 copies. 81 were reported, 13 made the build unfinished (exit code 2), and 2 were listed because a pattern in CMake matches them. With the `#include` lines removed from the copies, 0.5.0 did not notice 45 files that the precompiled header alone would have made compile. 0.5.1 reports 43 of them and lists 2.
 
 The Git history of 24 projects gave a second check: 149 commits that add a forgotten test file to CMake. In the version before each commit, 402 test files are known to be missing from the CMake build. rsNeverRan reports 230 of them. The other 172 are named in a Makefile, a Bazel file or something similar, so they are listed. Version 0.1.0 also excused 49 and overlooked 6. The rules were corrected on these commits, so this number shows what was learned, not what to expect. The old versions were not built for this check, only read.
 
