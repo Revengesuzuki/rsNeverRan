@@ -10,6 +10,7 @@
 #include <set>
 #include <tuple>
 
+#include "buildfiles.h"
 #include "buildsystem.h"
 #include "version.h"
 
@@ -134,6 +135,7 @@ public:
         r.skippedDirs = tree_.skippedDirs;
         r.targets.assign(targets_.begin(), targets_.end());
         r.cmakeFiles = cmakeFiles_;
+        r.addedOutside = addedOutside_;
         for (const auto& [name, f] : tree_.files) {
             if (f.tests.empty()) continue;
             r.hashes[name] = f.hash;
@@ -157,6 +159,7 @@ private:
         named_ = cacheValue(cache, "CMAKE_CACHEFILE_DIR");
         const std::string cmake = cacheValue(cache, "CMAKE_COMMAND");
         builder_ = openBuildSystem({build_, named_.generic_string(), cacheValue(cache, "CMAKE_GENERATOR"), cacheValue(cache, "CMAKE_MAKE_PROGRAM"), cmake, opt_.configuration});
+        cmakeModules_ = fs::canonical(cacheValue(cache, "CMAKE_ROOT"), ec);
         ctestProgram_ = cacheValue(cache, "CMAKE_CTEST_COMMAND");
         if (ctestProgram_.empty()) ctestProgram_ = (fs::path(cmake).parent_path() / "ctest").string();
         system_ = systemName();
@@ -186,8 +189,15 @@ private:
                 for (const auto& f : *files)
                     if (const std::string rel = insideTree(f); !rel.empty() && tree_.files.count(rel) && known.insert(rel).second) o.reads.push_back(rel);
         }
-        for (const auto& f : graph.cmakeFiles)
-            if (auto rel = insideTree(f); endsWith(rel, "CMakeLists.txt") || endsWith(rel, ".cmake")) cmakeFiles_.push_back(rel);
+        for (const auto& f : graph.cmakeFiles) {
+            const auto rel = insideTree(f);
+            const bool module = endsWith(f, ".cmake");
+            if (endsWith(rel, "CMakeLists.txt") || (module && !rel.empty())) cmakeFiles_.push_back(rel);
+            // report does not see modules outside the project or in third-party directories.
+            const bool seen = !rel.empty() && relativeInside(build_ / f, build_).empty() && std::none_of(tree_.skippedDirs.begin(), tree_.skippedDirs.end(), [&](const std::string& d) { return startsWith(rel, d + "/"); });
+            if (!module || seen || !relativeInside(build_ / f, cmakeModules_).empty() || !fs::is_regular_file(build_ / f)) continue;
+            for (auto& d : directoriesAddedBy(readFile(build_ / f))) addedOutside_.insert(std::move(d));
+        }
 
         // An object with a precompiled header lists that and not what is inside. Its maker, in the
         // same directory, does.
@@ -1018,6 +1028,8 @@ private:
     std::unique_ptr<BuildSystem> builder_;
     std::string ctestProgram_, system_;
     std::vector<std::string> cmakeFiles_;
+    std::set<std::string> addedOutside_;
+    fs::path cmakeModules_;  // what CMake itself brings
     SourceTree tree_;
     std::vector<CTestEntry> ctest_;
     std::optional<std::map<std::string, std::string>> steps_;        // program -> what starts it besides CTest
@@ -1097,6 +1109,9 @@ Json Record::toJson() const {
     j.set("targets", std::move(g));
     for (const auto& x : cmakeFiles) c.push(x);
     j.set("cmake", std::move(c));
+    Json a = Json::array();
+    for (const auto& x : addedOutside) a.push(x);
+    j.set("adds", std::move(a));
     for (const auto& x : notes) n.push(x);
     for (const auto& x : skippedDirs) d.push(x);
     for (const auto& [k, v] : hashes) h.set(k, v);
@@ -1126,6 +1141,7 @@ Record Record::fromJson(const Json& j, const std::string& where) {
     for (const auto& x : j["notes"].items()) r.notes.push_back(x.string());
     for (const auto& x : j["skipped"].items()) r.skippedDirs.push_back(x.string());
     for (const auto& x : j["cmake"].items()) r.cmakeFiles.push_back(x.string());
+    for (const auto& x : j["adds"].items()) r.addedOutside.insert(x.string());
     for (const auto& x : j["targets"].items()) r.targets.push_back(x.string());
     for (const auto& [k, v] : j["files"].members()) r.hashes[k] = v.string();
     for (const auto& x : j["tests"].items()) {
