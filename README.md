@@ -1,4 +1,4 @@
-# Your C++ suite is green. Which tests never ran?
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/banner-light.webp"><img width="100%" src="docs/images/art/banner-dark.webp" alt="rsNeverRan. Your C++ suite is green. Which tests never ran? A new running shoe with a tag that says 0 km."></picture>
 
 ```console
 $ ctest --test-dir build
@@ -31,7 +31,11 @@ Both missing tests in this example would fail if they ran. Nobody added one file
 
 rsNeverRan reads the GoogleTest, Catch2, doctest and Boost.Test cases straight from your `.cpp` files and looks for each of them in your builds. It compares nothing with an earlier run, so it also finds a test that has been missing since the day it was written.
 
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/how-light.webp"><img width="100%" src="docs/images/art/how-dark.webp" alt="Three steps. Each build records the tests it has. The records are compared with your source. Tests that no build has are listed."></picture>
+
 ## Try it
+
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/install-light.webp"><img align="right" width="110" src="docs/images/art/install-dark.webp" alt=""></picture>
 
 You need CMake 3.20, Git and a C++20 compiler to build rsNeverRan:
 
@@ -73,6 +77,8 @@ If your tests need a display, start `record` as you start them, for example with
 
 ## In GitHub Actions
 
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/action-light.webp"><img align="right" width="110" src="docs/images/art/action-dark.webp" alt=""></picture>
+
 `record` goes after the build step of each job, and one more job merges the files:
 
 ```yaml
@@ -112,6 +118,8 @@ jobs:
 
 The report prints one GitHub annotation per file and writes a table to the job summary. Other options go into `args`, one word per line. This repository checks itself [the same way](.github/workflows/ci.yml).
 
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/divider-light.webp"><img width="100%" src="docs/images/art/divider-dark.webp" alt=""></picture>
+
 ## What fails and what is only listed
 
 | Cause | Exit code 1 |
@@ -141,6 +149,8 @@ A line that no longer matches anything is mentioned in the report.
 
 ## Where it can be wrong
 
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/limits-light.webp"><img align="right" width="110" src="docs/images/art/limits-dark.webp" alt=""></picture>
+
 "Not in any recorded build" is about the builds you recorded. The test may run in a job you did not record or in another build system.
 
 ### Reading the source
@@ -169,7 +179,11 @@ A line that no longer matches anything is mentioned in the report.
 - With Visual C++ and Ninja, a build is called unfinished if letters outside ASCII are in the path of a header, because Ninja wants to compile such files again every time. Visual Studio's generator can be used instead.
 - With Visual Studio, a change of compiler options after the build is not noticed. Visual Studio does not record the headers it reads in the temporary directory and in `AppData`, so a project in there gets exit code 2.
 
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/divider-light.webp"><img width="100%" src="docs/images/art/divider-dark.webp" alt=""></picture>
+
 ## How often it is wrong
+
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/measured-light.webp"><img align="right" width="110" src="docs/images/art/measured-dark.webp" alt=""></picture>
 
 ### Reported, but fine
 
@@ -221,5 +235,7 @@ In 28 of the projects with precompiled headers, a running test file of every tes
 The Git history of 24 projects has 149 commits that add a forgotten test file to CMake. In the versions before them, 402 test files are known to be missing. rsNeverRan reports 230 and lists the other 172, because a Makefile, a Bazel file or something similar names them. The rules were corrected on these commits, so this shows what was learned and not what to expect. The old versions were only read, not built.
 
 ## Licence
+
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/license-light.webp"><img align="right" width="110" src="docs/images/art/license-dark.webp" alt=""></picture>
 
 [GPL-3.0-or-later](LICENSE). Keep the [NOTICE](NOTICE) file and its credit to Revengesuzuki in copies and changed versions.
