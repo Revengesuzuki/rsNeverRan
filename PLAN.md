@@ -50,33 +50,9 @@ Missed tests: 193 cases made on purpose in 15 projects of the second trial, none
 
 ## State and next steps
 
-0.6.1 (26 December) corrects what a trial of the rule for unused `CMakeLists.txt` files found. All of these made it too sure of itself:
+0.6.2 is out (27 December). What each version changed is in [CHANGELOG.md](CHANGELOG.md).
 
-- `subdirs(${DIRS})`, `include(${dir}/CMakeLists.txt)`, a call that goes over several lines, a loop variable called `PATH` or `ROOT`, and a function defined in one `CMakeLists.txt` and called from another can add a directory too.
-- A macro of a module outside the project may add `test` in every project. `record` writes down which directories such modules add (`adds` in the JSON file).
-- A `CMakeLists.txt` with no other above it is where somebody starts CMake, even without `project()`.
-- macOS and Windows accept `CmakeLists.txt`. It is read now.
-- Jamfiles, `xmake.lua`, premake files, Xcode projects and `Makefile.*` count as build files of another system. Tests named only in a Jamfile had been reported.
-
-0.6.0 (26 December): a test file that is named only in a `CMakeLists.txt` nothing adds is reported with a cause of its own. The sixth trial found a project where 149 tests had never been built for this reason, and 0.5.1 had only listed them.
-
-0.5.1 (26 December) corrects what the trial with precompiled headers found:
-
-- A forgotten test file that includes no framework, because a precompiled header does it for its neighbours, was only counted as "Not checked". It is judged by those neighbours now.
-- Directories that Git ignores are skipped. A package manager had unpacked a large library into one project, and 3,252 of its tests were reported.
-- A pattern like `"net/*.cpp"` that a project passes to its own CMake function counts as a mention, like `file(GLOB)`.
-- Catch2's `-#` (file names as tags) is handed on when a CTest filter is resolved.
-- With C++20 module scanning, a header written in every build made a finished build look unfinished.
-- `report` needed five minutes for a source tree with 38,000 C++ files. Build files and includes are looked up by name now, and it takes 30 seconds.
-
-New in 0.5.0 (26 December): the report names the custom target or `POST_BUILD` step that starts a test program, and a larger mixed project is part of the test suite. That project and its smaller relatives found these errors, all fixed:
-
-- Tests that get GoogleTest, Catch2 or doctest only through a precompiled header were not checked (seen with GCC and every generator).
-- File names with letters outside ASCII did not match what GoogleTest lists. On Windows the program now runs with the UTF-8 code page.
-- A build with `CMAKE_SUPPRESS_REGENERATION` could not be recorded.
-- Visual Studio: a project with C++20 modules keeps its log under another name, so its headers were not seen. As a precaution, `/WHOLEARCHIVE:` before the name of a library is now read too.
-
-The whole suite passes for 0.6.1: 170 tests on Linux with GCC and Clang and on macOS, 211 on Windows with Visual C++ and all four generators in one run of 19 minutes (3 of them skipped, for file names outside ASCII with Ninja and NMake). To repeat that run, choose `windows` and enter `.` as the name.
+The whole suite passes for 0.6.2: 203 tests on Linux with GCC and Clang and on macOS, 246 on Windows with Visual C++ and all four generators in one run of 19 minutes (3 of them skipped, for file names outside ASCII with Ninja and NMake). To repeat that run, choose `windows` and enter `.` as the name.
 
 1. Try the Visual Studio generator on other people's projects on a Windows computer. Their names must not go into Actions, and there is no such computer to use yet.
 2. Bazel, Meson and Xcode are not planned.
@@ -94,6 +70,14 @@ Eighth trial, planned on 26 December. These rules were uploaded before the first
 - Counted apart: not configured, not built, too slow, built without tests, refused by `record`.
 - Check by hand: every reported file, against the build files, the CI files and the list of CTest. A false alarm is a test that this build does contain and start, a file that a build file names and another configuration would build, or something that is no test. A test left out on purpose is not a false alarm.
 - Limits: one build per project, one system, one compiler, one generator. It says nothing about projects that do not build here, about missed tests, or about Windows and macOS.
+
+Result, 27 December. The searches gave 788 projects, 686 were left after the exclusions. The first 259 of them were needed for 100 that passed the filter: 27 were too large, 49 had no `CMakeLists.txt` in the top directory, 81 had fewer than 3 test files, 2 could not be cloned. Of the 100, 47 did not configure, 15 did not compile or link, 2 were too slow, 3 were built without their tests and 33 were recorded with them. `record` refused none.
+
+First pass with 0.6.1: 37 tests reported in 6 projects, 22 real, 15 false alarms in 2 projects. In the 33 projects with tests: 6,454 tests, 5,857 in the build, 586 listed, 11 reported, 6 of these false. The other 26 reports are from projects that were built without their tests: 17 real (their target is not part of `all`), 9 false.
+
+Both causes were file names that CMake puts together: `my_test(unit/DayTest)`, where the name was too short to count, and `test${SUFFIX}.cpp` with `set(SUFFIX _${LEVEL}_${MODE})`. With 0.6.2 the 15 tests are listed. Nothing else changed in the 36 reports.
+
+Changing the code on purpose, 27 December: a script made 5,910 small changes in the sources (a condition always true or false, `&&` and `||` swapped, a statement left out, a number one higher and the like), one at a time. 101 did not compile. Of the other 5,809, the 170 tests of 0.6.1 noticed 3,800. 1,481 ran unnoticed, and no test ran the code of 528. With the tests written since, 4,187 are noticed. Of the 1,622 that are left, many change nothing a user could see, such as the size of a cache. They were not sorted one by one. Most are in `record.cpp`, where filters of doctest and Boost.Test and programs that answer badly have few tests. `run_windows.cpp` was not part of this. How: all changes were compiled into one program and switched on by a number in the environment, and the builds of the sample projects were kept, so that the whole suite took 24 seconds instead of 250.
 
 Seventh trial, 26 December, for the rule about unused `CMakeLists.txt` files: 14 code searches gave 1,278 projects, half of the searches for unusual ways to add a directory. Without copies of the same name 1,147 were left, and their order was fixed by a hash before the first was cloned. 69 were larger than 250 MB, 5 could not be cloned, 461 had fewer than 3 test files. The other 612 were configured once with every option that has TEST in its name, and CMake's `--trace` gave the `CMakeLists.txt` files it went through, 4,022 of them. 175 projects finished configuring, 433 stopped earlier, 4 had no project to start with. A file that CMake went through and the rule calls unused is a false alarm that needs no check by hand: 7 in 2 projects for 0.6.0, none for 0.6.1. 150 test files in 19 projects are called unused by 0.6.1, checked by hand: 140 are. The names of earlier trials were not kept, so a few projects may have been in them too.
 
@@ -117,6 +101,8 @@ Windows without a runner: Wine 9 with the Windows builds of CMake and Ninja and 
 
 ## Small decisions
 
+- A short name like `main` or `DayTest` without its extension counts as a mention only if the file is where the CMake file would look for it.
+- The first pass of a trial is made with the released version, and its false alarms stay in the README next to the corrected numbers.
 - Vendored directories and git submodules are skipped by name, and so is what `git ls-files --ignored --directory` lists. The report prints what was skipped, ignored directories only if C++ files are in them.
 - The precompiled header of another directory says something about a file only if both are below one directory that is not the root of the repository.
 - A test is matched by file and line first. Two tests with the same name in different files are two tests.
