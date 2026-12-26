@@ -301,7 +301,7 @@ TEST_P(Project, AHeaderCheckedInEveryBuildIsNoUnfinishedBuild) {
     // The usual way to get the version from Git into a program.
     cmakeLists("add_custom_target(version BYPRODUCTS ${CMAKE_BINARY_DIR}/version.h COMMAND ${CMAKE_COMMAND} -P ${CMAKE_SOURCE_DIR}/version.cmake)\n"
                "add_custom_command(OUTPUT made.cpp COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_SOURCE_DIR}/made.in made.cpp DEPENDS made.in)\n"
-               "add_executable(t t.cpp made.cpp)\nadd_dependencies(t version)\ntarget_include_directories(t PRIVATE ${CMAKE_BINARY_DIR})\n"
+               "set(CMAKE_LINK_DEPENDS_USE_LINKER OFF)\nadd_executable(t t.cpp made.cpp)\nset_target_properties(t PROPERTIES OUTPUT_NAME \"my t\")\nadd_dependencies(t version)\ntarget_include_directories(t PRIVATE ${CMAKE_BINARY_DIR})\n"
                "target_link_libraries(t GTest::gtest_main)\nadd_test(NAME t COMMAND t)\n");
     write("version.cmake", "file(WRITE version.tmp \"#define VERSION 1\\n\")\nfile(COPY_FILE version.tmp version.h ONLY_IF_DIFFERENT)\n");
     write("made.in", "int made() { return 1; }\n");
@@ -423,14 +423,62 @@ TEST_P(Project, ATargetWithTheNameOfTheFileIsNoExcuse) {
 }
 
 TEST_P(Project, EnvironmentModificationReachesTheBinary) {
-    cmakeLists("add_executable(t t.cpp)\ntarget_link_libraries(t GTest::gtest)\nadd_test(NAME t COMMAND t)\nset_tests_properties(t PROPERTIES ENVIRONMENT_MODIFICATION \"RSNR_A=set:b;RSNR_A=string_append:c;RSNR_L=path_list_prepend:/x\")\n");
-    write("t.cpp", gtest("#include <cstdlib>\n#include <string>\nTEST(A, B) {}\n"
-                         "int main(int c, char** v) {\n  const char *a = std::getenv(\"RSNR_A\"), *l = std::getenv(\"RSNR_L\");\n"
-                         "  if (!a || std::string(a) != \"bc\" || !l || std::string(l) != \"/x\") return 3;\n  testing::InitGoogleTest(&c, v);\n  return RUN_ALL_TESTS();\n}\n"));
+    cmakeLists("add_executable(t t.cpp)\ntarget_link_libraries(t GTest::gtest)\nadd_test(NAME t COMMAND t)\nset_tests_properties(t PROPERTIES ENVIRONMENT \"RSNR_E=1=2;RSNR_U=x\" ENVIRONMENT_MODIFICATION "
+               "\"RSNR_S=set:b;RSNR_S=string_append:c;RSNR_S=string_prepend:a;RSNR_U=unset:;RSNR_P=path_list_append:/a;RSNR_P=path_list_append:/b;RSNR_P=path_list_prepend:/c;RSNR_Q=path_list_prepend:/q;"
+               "RSNR_C=cmake_list_append:m;RSNR_C=cmake_list_append:n;RSNR_C=cmake_list_prepend:l;RSNR_D=cmake_list_prepend:d\")\n");
+    write("t.cpp", gtest(R"(#include <cstdlib>
+#include <string>
+TEST(A, B) {}
+std::string value(const char* name) { const char* v = std::getenv(name); return v ? v : "-"; }
+int main(int c, char** v) {
+#ifdef _WIN32
+  const std::string p = "/c;/a;/b";
+#else
+  const std::string p = "/c:/a:/b";
+#endif
+  if (value("RSNR_E") != "1=2" || value("RSNR_S") != "abc" || value("RSNR_U") != "-" || value("RSNR_P") != p || value("RSNR_Q") != "/q" || value("RSNR_C") != "l;m;n" || value("RSNR_D") != "d") return 3;
+  testing::InitGoogleTest(&c, v);
+  return RUN_ALL_TESTS();
+}
+)"));
     ASSERT_TRUE(configure());
     ASSERT_TRUE(make());
     ASSERT_EQ(record(), 0);
     EXPECT_EQ(report(), 0) << text;
+}
+
+TEST_P(Project, WhatCTestIsToldIsFollowed) {
+    cmakeLists(R"(add_executable(t t.cpp)
+target_link_libraries(t GTest::gtest)
+add_test(NAME plain COMMAND t --gtest_filter=A.Plain)
+add_test(NAME env COMMAND t)
+set_tests_properties(env PROPERTIES ENVIRONMENT "GTEST_FILTER=A.Env*-A.EnvNot")
+add_test(NAME off COMMAND t --gtest_filter=A.Switched)
+set_tests_properties(off PROPERTIES DISABLED TRUE)
+add_test(NAME also COMMAND t --gtest_also_run_disabled_tests --gtest_filter=A.DISABLED_On)
+set_tests_properties(plain env off also PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}/data")
+)");
+    write("data/here.txt", "");
+    write("t.cpp", gtest("#include <fstream>\nTEST(A, Plain) {}\nTEST(A, Env) {}\nTEST(A, EnvNot) {}\nTEST(A, Switched) {}\nTEST(A, DISABLED_On) {}\nTEST(A, DISABLED_Off) {}\n"
+                         "int main(int c, char** v) {\n  if (!std::ifstream(\"here.txt\")) return 3;\n  testing::InitGoogleTest(&c, v);\n  return RUN_ALL_TESTS();\n}\n"));
+    ASSERT_TRUE(configure() && make());
+    ASSERT_EQ(record(), 0);
+    EXPECT_EQ(report(), 1) << text;
+    EXPECT_EQ(causes, (std::map<std::string, std::string>{{"A.EnvNot", "not-in-ctest"}, {"A.Switched", "switched-off"}, {"A.DISABLED_Off", "switched-off"}})) << text;
+}
+
+// Whatever a program does when it is asked for its tests, the answer is never a pass.
+TEST_P(Project, ProgramsThatAnswerBadlyAreNamed) {
+    cmakeLists("foreach(n fails hangs crowds)\n  add_executable(${n} ${n}.cpp)\n  target_link_libraries(${n} GTest::gtest)\n  add_test(NAME ${n} COMMAND ${n})\nendforeach()\n");
+    write("fails.cpp", gtest("TEST(Fails, X) {}\nint main() { return 7; }\n"));
+    write("hangs.cpp", gtest("#include <chrono>\n#include <thread>\nTEST(Hangs, X) {}\nint main() { std::this_thread::sleep_for(std::chrono::seconds(30)); }\n"));
+    write("crowds.cpp", gtest("#include <cstdio>\nTEST(Crowds, X) {}\nint main() { std::puts(\"hello\"); }\n"));
+    ASSERT_TRUE(configure() && make());
+    ASSERT_EQ(record("b", {"--timeout", "2"}), 0);
+    EXPECT_EQ(report(), 2) << text;
+    EXPECT_EQ(causes, (std::map<std::string, std::string>{{"Fails.X", "unclear"}, {"Hangs.X", "unclear"}, {"Crowds.X", "unclear"}})) << text;
+    EXPECT_NE(text.find("exit code 7"), std::string::npos) << text;
+    EXPECT_NE(text.find("did not answer in time"), std::string::npos) << text;
 }
 
 TEST(Record, RefusesOtherGenerators) {
@@ -1131,12 +1179,170 @@ TEST_F(VisualStudioFiles, AreRefusedWhereNothingIsRecorded) {
 }
 #endif
 
+// The same for Makefiles, as CMake 3.16 to 4.5 write them.
+class MakefileFiles : public ::testing::Test {
+protected:
+    void SetUp() override {
+        root = fs::canonical(dir.path()).generic_string();
+        const std::string s = root + "/s/", b = root + "/b/";
+        for (const std::string& f : std::vector<std::string>{"CMakeLists.txt", "t.cpp", odd, "gone.cpp", "c.c", "st.cpp", "q.cpp", "off.cpp", "h.h", "old.h"}) dir.write("s/" + f, "");
+        dir.write("b/CMakeFiles/TargetDirectories.txt", b + "CMakeFiles/test.dir\n" + b + "CMakeFiles/t.dir\n" + b + "sub/CMakeFiles/st.dir\n" + b + "CMakeFiles/q.dir\n" + b + "CMakeFiles/off.dir\n\n");
+        dir.write("b/CMakeFiles/Makefile2", "# all\n.PHONY : all\n\nall: CMakeFiles/t.dir/all\nall: sub/all\n\t@echo done\nsub/all: sub/CMakeFiles/st.dir/all\n"
+                                            "CMakeFiles/t.dir/all: CMakeFiles/q.dir/all\nCMakeFiles/t.dir/all: sub/CMakeFiles/st.dir/all\n");
+        dir.write("b/CMakeFiles/Makefile.cmake", "set(CMAKE_DEPENDS_GENERATOR \"Unix Makefiles\")\nset(CMAKE_MAKEFILE_DEPENDS\n  \"CMakeCache.txt\"\n  \"" + s + "CMakeLists.txt\"\n  )\n"
+                                                 "set(CMAKE_MAKEFILE_OUTPUTS\n  \"Makefile\"\n  \"CMakeFiles/cmake.check_cache\"\n  )\nset(OTHER\n  \"none\"\n  )\n");
+        for (const std::string f : {"CMakeCache.txt", "Makefile", "CMakeFiles/cmake.check_cache"}) dir.write("b/" + f, "");
+
+        target("CMakeFiles/t.dir", files("t.cpp", "t") + files(oddInCMake, "quote") + files("gone.cpp", "gone") + files("c.c", "c") + files("t.cpp", "t") +
+                                       "  \"\" \"t\" \"gcc\" \"CMakeFiles/t.dir/link.d\"\n",
+               "CMakeFiles/t.dir/t.o: CMakeFiles/t.dir/flags.make\nCMakeFiles/t.dir/t.o: CMakeFiles/t.dir/cmake_pch.hxx.gch\n\t$(CXX) -c t.cpp\n\n"
+               "t: CMakeFiles/t.dir/t.o\nt: CMakeFiles/t.dir/build.make\nt: CMakeFiles/t.dir/compiler_depend.ts\nt: sub/lib\\ st.a\nt: libq.so\nt: CMakeFiles/t.dir/link.txt\n"
+               "\t@$(CMAKE_COMMAND) -E cmake_echo_color \"Linking CXX executable t\"\n\t$(CMAKE_COMMAND) -E cmake_link_script CMakeFiles/t.dir/link.txt\n\t./t --quick\n"
+               "CMakeFiles/CMakeRelink.dir/t: CMakeFiles/t.dir/build.make\n\t@echo \"Linking CXX executable CMakeFiles/CMakeRelink.dir/t\"\n"
+               "note: CMakeFiles/t.dir/build.make\n\techo done\n"
+               "dev: CMakeFiles/t.dir/build.make\n\t@echo \"Linking CUDA device code dev\"\n\t@echo \" shared executable \"\n");
+        dir.write("b/CMakeFiles/t.dir/t.o.d", "CMakeFiles/t.dir/t.o: " + s + "t.cpp \\\n ../s/h.h\n");
+        dir.write("b/CMakeFiles/t.dir/quote.o.d", "CMakeFiles/t.dir/quote.o: \\\n " + s + "with\\ " + odd.substr(5) + "\n");
+        dir.write("b/CMakeFiles/t.dir/c.o.d", "CMakeFiles/t.dir/c.o: " + s + "c.c\n");
+        dir.write("b/CMakeFiles/t.dir/compiler_depend.internal", "# CMAKE generated file\n\nCMakeFiles/t.dir/other.o\n " + s + "none.h\n\n" + b + "CMakeFiles/t.dir/gone.o\n " + s + "gone.cpp\n " + s + "old.h\n");
+        dir.write("b/CMakeFiles/t.dir/link.txt", "c++ t.o -o t\n");
+
+        // CMake looked for these headers itself.
+        dir.write("b/sub/CMakeFiles/st.dir/DependInfo.cmake", "set(CMAKE_DEPENDS_LANGUAGES\n  \"CXX\"\n  )\nset(CMAKE_DEPENDS_CHECK_CXX\n  \"" + s + "st.cpp\" \"" + b + "sub/CMakeFiles/st.dir/st.o\"\n  )\n");
+        dir.write("b/sub/CMakeFiles/st.dir/depend.internal", "# Generated\n\nsub/CMakeFiles/st.dir/st.o\n " + s + "h.h\n " + s + "st.cpp\n");
+        dir.write("b/sub/CMakeFiles/st.dir/build.make", "sub/lib\\ st.a: sub/CMakeFiles/st.dir/st.o\nsub/lib\\ st.a: sub/CMakeFiles/st.dir/build.make\n"
+                                                         "\t$(CMAKE_COMMAND) -P CMakeFiles/st.dir/cmake_clean_target.cmake\n\t$(CMAKE_COMMAND) -E cmake_link_script CMakeFiles/st.dir/link.txt\n");
+        dir.write("b/sub/CMakeFiles/st.dir/flags.make", "");
+
+        target("CMakeFiles/q.dir", files("q.cpp", "q"), "libq.so: CMakeFiles/q.dir/q.o\nlibq.so: CMakeFiles/q.dir/build.make\n\t$(CMAKE_COMMAND) -E cmake_link_script CMakeFiles/q.dir/link.txt\n");
+        dir.write("b/CMakeFiles/q.dir/q.o.d", "q.o: " + s + "q.cpp\n");
+        dir.write("b/CMakeFiles/q.dir/link.txt", "c++ -fPIC -shared -o libq.so q.o\n");
+        target("CMakeFiles/off.dir", files("off.cpp", "off"), "off: CMakeFiles/off.dir/off.o\noff: CMakeFiles/off.dir/build.make\n\t@echo \"Linking CXX executable off\"\n");
+        for (const std::string f : {"CMakeFiles/t.dir/cmake_pch.hxx.gch", "CMakeFiles/t.dir/t.o", "CMakeFiles/t.dir/quote.o", "CMakeFiles/t.dir/gone.o", "CMakeFiles/t.dir/c.o", "sub/CMakeFiles/st.dir/st.o",
+                                    "CMakeFiles/q.dir/q.o", "libq.so", "sub/lib st.a", "t"}) dir.write("b/" + f, "");
+    }
+
+    std::string files(const std::string& source, const std::string& object) {
+        const std::string o = "CMakeFiles/" + std::string(source == "q.cpp" ? "q" : source == "off.cpp" ? "off" : "t") + ".dir/" + object + ".o";
+        return "  \"" + root + "/s/" + source + "\" \"" + o + "\" \"gcc\" \"" + o + ".d\"\n";
+    }
+    void target(const std::string& name, const std::string& sources, const std::string& rules) {
+        dir.write("b/" + name + "/DependInfo.cmake", "set(CMAKE_DEPENDS_LANGUAGES\n  )\nset(CMAKE_DEPENDS_DEPENDENCY_FILES\n" + sources + "  )\n");
+        dir.write("b/" + name + "/build.make", "# CMAKE generated file\n.SUFFIXES:\n" + rules);
+        dir.write("b/" + name + "/flags.make", "");
+    }
+    std::unique_ptr<BuildSystem> open(const std::string& generator = "Unix Makefiles") { return openBuildSystem({fs::canonical(dir.path() / "b"), root + "/b", generator, "", RSNR_CMAKE, ""}); }
+    void age(const std::string& file, int seconds) { fs::last_write_time(dir.path() / file, fs::last_write_time(dir.path() / file) - std::chrono::seconds(seconds)); }
+
+#ifdef _WIN32  // no quote in a file name there
+    const std::string odd = "with 'quote'.cpp", oddInCMake = odd;
+#else
+    const std::string odd = "with \"quote\".cpp", oddInCMake = "with \\\"quote\\\".cpp";
+#endif
+    TempDir dir;
+    std::string root;
+};
+
+TEST_F(MakefileFiles, GiveTheSameGraphAsTheOthers) {
+    using V = std::vector<std::string>;
+    const BuildGraph g = open()->graph();
+    V objects, linked;
+    for (const auto& [o, how] : g.objects) if (how.built) objects.push_back(o);
+    for (const auto& [l, _] : g.linked) linked.push_back(l);
+    EXPECT_EQ(objects, (V{"CMakeFiles/q.dir/q.o", "CMakeFiles/t.dir/gone.o", "CMakeFiles/t.dir/quote.o", "CMakeFiles/t.dir/t.o", "sub/CMakeFiles/st.dir/st.o"})) << "c.o is in C";
+    EXPECT_EQ(g.objects.size(), objects.size() + 1);
+    EXPECT_FALSE(g.objects.at("CMakeFiles/off.dir/off.o").built);
+    EXPECT_EQ(linked, (V{"libq.so", "off", "sub/lib st.a", "t"}));
+    EXPECT_EQ(g.linked.at("t").kind, BuildGraph::Kind::Program);
+    EXPECT_EQ(g.linked.at("libq.so").kind, BuildGraph::Kind::SharedLibrary);
+    EXPECT_EQ(g.linked.at("sub/lib st.a").kind, BuildGraph::Kind::StaticLibrary);
+    EXPECT_EQ(g.linked.at("t").inputs, (V{"CMakeFiles/t.dir/t.o", "CMakeFiles/t.dir/build.make", "sub/lib st.a", "libq.so", "CMakeFiles/t.dir/link.txt"}));
+    const std::string s = root + "/s/";
+    EXPECT_EQ(g.objects.at("CMakeFiles/t.dir/t.o").inputs, (V{s + "t.cpp", "CMakeFiles/t.dir/flags.make", s + "t.cpp", "CMakeFiles/t.dir/cmake_pch.hxx.gch"}));
+    EXPECT_EQ(g.objects.at("CMakeFiles/t.dir/t.o").reads, (V{s + "t.cpp", "../s/h.h", s + "t.cpp", "../s/h.h"})) << "two lines name it";
+    EXPECT_EQ(g.objects.at("CMakeFiles/t.dir/quote.o").inputs[0], s + odd);
+    EXPECT_EQ(g.objects.at("CMakeFiles/t.dir/quote.o").reads, V{s + odd});
+    EXPECT_EQ(g.objects.at("CMakeFiles/t.dir/gone.o").reads, (V{s + "gone.cpp", s + "old.h"})) << "CMake moved the .d file into its own list";
+    EXPECT_EQ(g.objects.at("sub/CMakeFiles/st.dir/st.o").reads, (V{s + "h.h", s + "st.cpp"}));
+    EXPECT_EQ(g.cmakeFiles, (V{"CMakeCache.txt", s + "CMakeLists.txt"}));
+}
+
+TEST_F(MakefileFiles, TellWhetherTheBuildIsFinished) {
+    EXPECT_NO_THROW(open()->requireFinished({}));
+    EXPECT_NO_THROW(open()->requireFinished({"t", "libq.so"}));
+    EXPECT_THROW(open()->requireFinished({"off"}), CannotCheck) << "not part of all";
+    // An output older than its inputs, and an input newer than its output.
+    for (const std::string f : {"b/CMakeFiles/t.dir/t.o", "b/CMakeFiles/t.dir/gone.o", "b/CMakeFiles/t.dir/c.o", "b/t", "b/sub/lib st.a", "b/sub/CMakeFiles/st.dir/st.o", "b/libq.so", "b/Makefile", "b/CMakeFiles/cmake.check_cache"}) {
+        age(f, 100);
+        EXPECT_THROW(open()->requireFinished({}), CannotCheck) << f;
+        age(f, -100);
+        EXPECT_NO_THROW(open()->requireFinished({})) << f;
+    }
+    for (const std::string f : {"s/h.h", "s/old.h", "b/CMakeFiles/t.dir/flags.make", "b/CMakeFiles/t.dir/cmake_pch.hxx.gch", "b/CMakeFiles/t.dir/link.txt", "s/CMakeLists.txt", "b/CMakeCache.txt"}) {
+        age(f, -100);
+        EXPECT_THROW(open()->requireFinished({}), CannotCheck) << f;
+        age(f, 100);
+        EXPECT_NO_THROW(open()->requireFinished({})) << f;
+    }
+    // A target is looked at with everything it needs.
+    age("b/sub/CMakeFiles/st.dir/st.o", 100);
+    EXPECT_NO_THROW(open()->requireFinished({"libq.so"}));
+    EXPECT_THROW(open()->requireFinished({"t"}), CannotCheck);
+    age("b/sub/CMakeFiles/st.dir/st.o", -100);
+    for (const std::string f : {"s/h.h", "b/libq.so", "b/CMakeFiles/q.dir/q.o", "s/CMakeLists.txt", "b/Makefile"}) {
+        fs::rename(dir.path() / f, dir.path() / "away");
+        EXPECT_THROW(open()->requireFinished({}), CannotCheck) << f;
+        fs::rename(dir.path() / "away", dir.path() / f);
+    }
+    EXPECT_NO_THROW(open()->requireFinished({}));
+    fs::remove(dir.path() / "b/CMakeFiles/t.dir/compiler_depend.internal");
+    EXPECT_THROW(open(), CannotCheck) << "nothing says what went into gone.o";
+}
+
+TEST_F(MakefileFiles, HaveTheCommandsOfTheirSteps) {
+    auto of = [&](const std::string& generator, const std::string& name) {
+        std::vector<std::string> v;
+        for (const auto& [step, command] : open(generator)->customSteps()) if (step == name) v.push_back(command);
+        return v;
+    };
+    const auto lines = of("Unix Makefiles", "t");
+    ASSERT_EQ(lines.size(), 8u);
+    EXPECT_EQ(lines[0], "$(CXX) -c t.cpp\n");
+    EXPECT_EQ(lines[3], "./t --quick\n");
+    const auto nmake = of("NMake Makefiles", "t");
+    ASSERT_EQ(nmake.size(), 1u) << "one shell for all lines";
+    EXPECT_NE(nmake[0].find("link.txt\n./t --quick\n"), std::string::npos);
+    EXPECT_EQ(of("Unix Makefiles", "test"), std::vector<std::string>{});
+}
+
+TEST_F(MakefileFiles, WithoutARuleForCMakeTheInstallScriptsNameTheDirectories) {
+    fs::remove(dir.path() / "b/CMakeFiles/Makefile.cmake");
+    dir.write("b/cmake_install.cmake", "# Install script for directory: " + root + "/s\n");
+    dir.write("b/sub/cmake_install.cmake", "# Install script for directory: " + root + "/s/sub\n");
+    dir.write("b/sub/CMakeFiles/cmake_install.cmake", "# Install script for directory: " + root + "/s/none\n");
+    dir.write("b/other_dir/cmake_install.cmake", "\n");
+    dir.write("b/other_dir/empty/cmake_install.cmake", "");
+    dir.write("s/sub/CMakeLists.txt", "");
+    dir.write("b/CMakeFiles/cmake.check_cache", "");
+    auto files = open()->graph().cmakeFiles;
+    std::sort(files.begin(), files.end());
+    EXPECT_EQ(files, (std::vector<std::string>{root + "/s/CMakeLists.txt", root + "/s/sub/CMakeLists.txt"}));
+    EXPECT_NO_THROW(open()->requireFinished({}));
+    age("s/sub/CMakeLists.txt", -100);
+    EXPECT_THROW(open()->requireFinished({}), CannotCheck);
+}
+
 TEST(Commands, NameTheProgramsTheyStart) {
     using V = std::vector<std::string>;
     EXPECT_EQ(programsStarted("cd /b/sub && ./t --x"), V{"/b/sub/t"});
     EXPECT_EQ(programsStarted("A=1 bin/t; /usr/bin/cmake -E env --unset=X \"B=1 2\" /b/my\\ t"), (V{"bin/t", "/b/my t"}));
     EXPECT_EQ(programsStarted("/usr/bin/cmake -E copy /b/t /b/u"), V{"/usr/bin/cmake"}) << "a copy is no start";
     EXPECT_EQ(programsStarted("strip t"), V{"strip"});
+    EXPECT_EQ(programsStarted("cd sub && cd deep && ./t; \"a b/u\" 'c d'"), (V{"sub/deep/t", "sub/deep/a b/u"}));
+    EXPECT_EQ(programsStarted("/opt/a=b/t | tee x && \\t"), (V{"/opt/a=b/t", "tee", "t"})) << "an equals sign in a path is no setting";
+    EXPECT_EQ(programsStarted("$(CMAKE_COMMAND) -E env A=1 -- ./t"), V{"t"});
+    EXPECT_EQ(programsStarted("cmake -E env"), V{"cmake"});
+    EXPECT_EQ(programsStarted("A=1"), V{});
 #ifdef _WIN32
     EXPECT_EQ(programsStarted("C:/Windows/system32/cmd.exe /C \"cd /D C:/b && \"C:/b/a b/t.exe\" -x\""), V{"C:/b/a b/t.exe"});
     EXPECT_EQ(programsStarted("setlocal\r\ncd C:/b\r\nif %errorlevel% neq 0 goto :cmEnd\r\nC:/b/Debug/t.exe\r\n").back(), "C:/b/Debug/t.exe");
@@ -1148,7 +1354,15 @@ TEST(Depfiles, ListWhatTheCompilerRead) {
     EXPECT_EQ(readDepfile("a.o: /s/a.cpp \\\n /s/with\\ space.h /s/x\\#y.h \\\n  /s/$$z.h\n\n/s/z.h:\n"), (V{"/s/a.cpp", "/s/with space.h", "/s/x#y.h", "/s/$z.h"}));
     EXPECT_EQ(readDepfile("d/a.obj: C:/s/a.cpp \\\r\n C:/s/a.h\r\n"), (V{"C:/s/a.cpp", "C:/s/a.h"}));
     EXPECT_EQ(readDepfile("a.o : a.cpp"), V{"a.cpp"});
+    EXPECT_EQ(readDepfile("a.o:\\\n\ta.cpp\\\r\n\ta.h"), (V{"a.cpp", "a.h"})) << "tabs, and nothing after the last name";
     EXPECT_EQ(readDepfile(""), V{});
+}
+
+TEST(Depfiles, NamesInMakefilesAreUnescaped) {
+    EXPECT_EQ(makeWord("a\\ b\\#c\\:d$$e"), "a b#c:d$e");
+    EXPECT_EQ(makeWord("\"C:/a b/t.obj\""), "C:/a b/t.obj") << "NMake";
+    EXPECT_EQ(makeWord("\""), "\"");
+    EXPECT_EQ(makeWord("a$b$"), "a$b$");
 }
 
 TEST(GtestNames, DropPrefixesAndIndexes) {

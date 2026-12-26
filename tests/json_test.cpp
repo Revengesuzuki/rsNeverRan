@@ -19,6 +19,12 @@ TEST(Json, DecodesEscapes) {
     EXPECT_EQ(Json::parse(R"("\/a\\b\"\n\u00e7\ud83d\ude00")").string(), "/a\\b\"\n\xc3\xa7\xf0\x9f\x98\x80");
 }
 
+TEST(Json, DecodesEveryKindOfEscape) {
+    EXPECT_EQ(Json::parse(R"("\b\f\r\t")").string(), "\b\f\r\t");
+    EXPECT_EQ(Json::parse(R"("\u0041\u00E7\u20aC\u20Ac\u07ff\u0800\uffff\u007f\u0080")").string(), "A\xc3\xa7\xe2\x82\xac\xe2\x82\xac\xdf\xbf\xe0\xa0\x80\xef\xbf\xbf\x7f\xc2\x80");
+    EXPECT_EQ(Json::parse(R"("\u09aF\u9Fa0")").string(), "\xe0\xa6\xaf\xe9\xbe\xa0");
+}
+
 TEST(Json, WritesWhatItCanReadBack) {
     Json j = Json::object();
     j.set("text", "tab\t \"quote\" \x01 \xc3\xa7");
@@ -32,7 +38,7 @@ TEST(Json, WritesWhatItCanReadBack) {
 }
 
 TEST(Json, RejectsBrokenInput) {
-    for (const char* bad : {"", "{", "[1,]", "{\"a\" 1}", "\"open", "[1] 2", "nul", "\"\\u12\""})
+    for (const char* bad : {"", "{", "[1,]", "{\"a\" 1}", "\"open", "[1] 2", "nul", "\"\\u12\"", "\"\\u12g4\"", "\"\\u12G4\"", "\"\\u12/4\"", "\"\\u12:4\"", "\"\\u12@4\"", "\"\\u12`4\"", "\"\\u123", "\"\\x\"", "-", "1-", "{1: 2}", "{\"a\": 1,}", "{\"a\": 1; \"b\": 2}", "[1 2]"})
         EXPECT_THROW(Json::parse(bad), std::runtime_error) << bad;
     EXPECT_THROW(Json::parse(std::string(100000, '[')), std::runtime_error);
 }

@@ -215,3 +215,47 @@ TEST(ScanTree, AnIncludeMeansTheFileBesideItFirst) {
     EXPECT_EQ(includersOf(t, "tests/url.cpp"), std::vector<std::string>{"tests/one.cpp"});
     EXPECT_EQ(includersOf(t, "src/url.cpp"), std::vector<std::string>{"src/all.cpp"});
 }
+
+// name@line of every test, with its guard
+static std::vector<std::string> found(const std::string& text) {
+    std::vector<std::string> v;
+    for (const auto& t : scanText("t.cpp", "#include <catch2/catch.hpp>\n" + text).tests) v.push_back(t.fullName() + "@" + std::to_string(t.line - 1) + (t.guard.empty() ? "" : " " + t.guard) + (t.literalName ? "" : " ?") + (t.tags.empty() ? "" : " " + t.tags));
+    return v;
+}
+
+TEST(Lexer, SkipsWhatIsNoCode) {
+    using V = std::vector<std::string>;
+    EXPECT_EQ(found("auto a = R\"(TEST_CASE(\"no\"))\";\nTEST_CASE(\"a\") {}\n"), V{"a@2"});
+    EXPECT_EQ(found("auto a = R\"x(\n)\" TEST_CASE(\"no\")\n)x\";\nTEST_CASE(\"a\") {}\n"), V{"a@4"});
+    EXPECT_EQ(found("auto a = u8R\"--(TEST_CASE(\"no\"))--\", LR\"(\")\", b = FOR\"(\"; TEST_CASE(\"a\") {}\n"), V{"a@1"}) << "FOR is no prefix";
+    EXPECT_EQ(found("char c = '\"'; char d = '\\''; char e = L'\"';\nTEST_CASE(\"a\") {}\n"), V{"a@2"});
+    EXPECT_EQ(found("int n = 1'000'000 + 0xAB'CD; TEST_CASE(\"a\") {} // TEST_CASE(\"no\")\n/* TEST_CASE(\"no\")\n*/ TEST_CASE(\"b\") {}\n"), (V{"a@1", "b@3"}));
+    EXPECT_EQ(found("// one \\\nTEST_CASE(\"no\")\n// two \\\r\nTEST_CASE(\"no\")\r\nTEST_CASE(\"a\") {}\r\n"), V{"a@5"});
+    EXPECT_EQ(found("auto s = \"TEST_CASE(\\\"no\\\")\"; TEST_CASE(\"a\") {}\n"), V{"a@1"});
+    EXPECT_EQ(found("NOT_A_TEST_CASE(\"no\")\nTEST_CASES(\"no\")\nTEST_CASE\n  (\n\"a\"\n, \"[x]\") {}\n"), V{"a@3 [x]"});
+    EXPECT_EQ(found("TEST_CASE(\"open"), V{});
+    EXPECT_EQ(found("R\"(never closed TEST_CASE(\"no\")"), V{});
+    EXPECT_EQ(found("/* never closed TEST_CASE(\"no\")"), V{});
+}
+
+TEST(Lexer, ReadsNamesAsTheCompilerDoes) {
+    using V = std::vector<std::string>;
+    EXPECT_EQ(found("TEST_CASE(\"a\\\"b\\\\c\\n\\t\\'d\") {}\n"), V{"a\"b\\c\n\t'd@1"});
+    EXPECT_EQ(found("TEST_CASE(\"one \"\n  \"two\" /* no */ \" three\") {}\n"), V{"one two three@1"});
+    EXPECT_EQ(found("TEST_CASE(R\"(a\\n\"b\")\", \"[x]\" \"[y]\") {}\n"), V{"a\\n\"b\"@1 [x][y]"});
+    EXPECT_EQ(found("TEST_CASE(\"a, (b)\", \"[x]\") {}\n"), V{"a, (b)@1 [x]"});
+    EXPECT_EQ(found("TEST_CASE(PREFIX \" a\") {}\n").at(0).find(" ?") != std::string::npos, true);
+}
+
+TEST(Lexer, KnowsTheInnermostGuard) {
+    using V = std::vector<std::string>;
+    EXPECT_EQ(found("#if A\n#  ifdef B\nTEST_CASE(\"b\") {}\n#  else\nTEST_CASE(\"not b\") {}\n#  endif\nTEST_CASE(\"a\") {}\n#elif C && \\\n  D // why\nTEST_CASE(\"c\") {}\n#else\nTEST_CASE(\"none\") {}\n#endif\nTEST_CASE(\"free\") {}\n#endif\nTEST_CASE(\"too many\") {}\n"),
+              (V{"b@3 3:#ifdef B", "not b@5 5:#else of #ifdef B", "a@7 2:#if A", "c@10 9:#elif C &&    D", "none@12 12:#else of #elif C &&    D", "free@14", "too many@16"}));
+    EXPECT_EQ(found("int x; # if A\nTEST_CASE(\"a\") {}\n"), V{"a@2"}) << "not at the start of a line";
+    EXPECT_EQ(found("  /* c */ #if A\nTEST_CASE(\"a\") {}\n#elifdef B\nTEST_CASE(\"b\") {}\n"), (V{"a@2 2:#if A", "b@4 4:#elifdef B"}));
+}
+
+TEST(Lexer, WildcardsMatchLikeInAShell) {
+    for (const auto& [p, t] : std::vector<std::pair<std::string, std::string>>{{"", ""}, {"*", ""}, {"a*c", "abbc"}, {"a*c", "ac"}, {"*b*b", "abab"}, {"a?c*", "abc"}, {"**x", "x"}, {"a*b*c", "a1b2b3c"}}) EXPECT_TRUE(wildcardMatch(p, t)) << p << " " << t;
+    for (const auto& [p, t] : std::vector<std::pair<std::string, std::string>>{{"", "a"}, {"?", ""}, {"a*c", "abcd"}, {"*b", "ba"}, {"a?", "a"}, {"a*b*c", "a1c"}}) EXPECT_FALSE(wildcardMatch(p, t)) << p << " " << t;
+}
