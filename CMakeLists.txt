@@ -22,6 +22,7 @@ endif()
 add_library(rsnr STATIC
   src/build_make.cpp
   src/build_ninja.cpp
+  src/build_vs.cpp
   src/buildfiles.cpp
   src/json.cpp
   src/record.cpp
