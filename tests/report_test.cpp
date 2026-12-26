@@ -118,6 +118,9 @@ TEST_F(Merge, FileIncludedByAnotherSourceFollowsThatFile) {
     EXPECT_EQ(r.entries.at(0).why, "included by all.cpp, see CMakeLists.txt:2 under if(DATA)");
     dir.write("CMakeLists.txt", "# add_executable(x all.cpp)\n");
     EXPECT_EQ(report({rec}).entries.at(0).cause, Cause::CommentedOut);
+    dir.write("x/CMakeLists.txt", "add_executable(x ../all.cpp)\n");
+    EXPECT_EQ(report({rec}).entries.at(0).cause, Cause::NotAdded);
+    EXPECT_EQ(report({rec}).entries.at(0).why, "included by all.cpp, see x/CMakeLists.txt:1, but no CMake file adds the directory x");
 }
 
 TEST(BuildFiles, RanksMentions) {
@@ -161,6 +164,29 @@ TEST(BuildFiles, AGlobMayBeAnArgumentOfAFunction) {
     EXPECT_EQ(BuildFiles(d.path(), {}, {"CMakeLists.txt"}).find("net/deep/a.cpp").condition, "if(NET)");
 }
 
+TEST(BuildFiles, ADirectoryThatNoCMakeFileAddsBuildsNothing) {
+    TempDir d;
+    d.write("CMakeLists.txt", "add_executable(tests main.cpp)\nadd_subdirectory(src)\nif(NET)\n  add_subdirectory(${X_SOURCE_DIR}/net/)\nendif()\n# add_subdirectory(old)\n"
+                              "add_subdirectory(${gtest_SOURCE_DIR})\n");
+    d.write("tests/CMakeLists.txt", "add_executable(t\n  lost_test.cpp)\nfile(GLOB G glob/*.cpp)\nadd_subdirectory(deep)\n");
+    d.write("tests/deep/CMakeLists.txt", "add_executable(d deep_test.cpp)\n");
+    d.write("old/CMakeLists.txt", "add_executable(o old_test.cpp)\n");
+    d.write("net/CMakeLists.txt", "add_executable(n net_test.cpp)\n");
+    d.write("own/CMakeLists.txt", "project(own)\nadd_executable(w own_test.cpp)\n");
+    const BuildFiles b(d.path(), {}, {"CMakeLists.txt"});
+    EXPECT_EQ(b.find("tests/lost_test.cpp").kind, Mention::Kind::NotAdded);
+    EXPECT_EQ(b.find("tests/lost_test.cpp").where, "tests/CMakeLists.txt:2");
+    EXPECT_EQ(b.find("tests/lost_test.cpp").line, "no CMake file adds the directory tests");
+    EXPECT_EQ(b.find("tests/glob/a.cpp").kind, Mention::Kind::NotAdded);
+    EXPECT_EQ(b.find("tests/deep/deep_test.cpp").kind, Mention::Kind::NotAdded);
+    EXPECT_EQ(b.find("old/old_test.cpp").line, "no CMake file adds the directory old, and CMakeLists.txt:6 has it commented out");
+    EXPECT_EQ(b.find("net/net_test.cpp").kind, Mention::Kind::Conditional);
+    EXPECT_EQ(b.find("own/own_test.cpp").kind, Mention::Kind::Conditional) << "a project of its own";
+
+    d.write("all.cmake", "file(GLOB DIRS *)\nforeach(dir ${DIRS})\n  add_subdirectory(${dir})\nendforeach()\n");
+    EXPECT_EQ(BuildFiles(d.path(), {}, {"CMakeLists.txt"}).find("tests/lost_test.cpp").kind, Mention::Kind::Conditional) << "a loop may add it";
+}
+
 TEST(BuildFiles, NoticesCommentedOutFiles) {
     TempDir d;
     d.write("CMakeLists.txt", "set(T\n  # \"db/old_test.cpp\"\n  #other_test\n)\n");
@@ -183,7 +209,7 @@ TEST(BuildFiles, ExpectedOutputAndLooseGlobsAreNoMention) {
 
 TEST(BuildFiles, KnowsWhichOfTwoFilesIsMeant) {
     TempDir d;
-    d.write("CMakeLists.txt", "add_test(x ${ROOT}/far_test.cpp)\n");
+    d.write("CMakeLists.txt", "add_test(x ${ROOT}/far_test.cpp)\nadd_subdirectory(a)\n");
     d.write("a/CMakeLists.txt", "add_executable(t util_test.cpp ../c/deep_test.cpp)\nmy_test(stem_test)\n");
     for (const auto* f : {"a/util_test.cpp", "b/util_test.cpp", "c/deep_test.cpp", "a/stem_test.cpp", "b/stem_test.cpp", "far_test.cpp"}) d.write(f, "");
     const BuildFiles b(d.path(), {});
