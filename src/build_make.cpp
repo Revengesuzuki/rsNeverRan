@@ -80,8 +80,17 @@ public:
         for (const auto& line : splitLines(read("CMakeFiles/TargetDirectories.txt"))) {
             const std::string target = inBuild(trim(line));
             if (target.empty() || !fs::exists(dir_.path / target / "build.make")) continue;
-            for (const auto& l : splitLines(read(target + "/build.make")))
-                if (startsWith(l, "\t")) v.push_back({fs::path(target).stem().string(), slashes(l.substr(l.find_first_not_of("\t@")))});
+            // Every line has a shell of its own, but nmake stays in the directory of the line before.
+            const bool stays = startsWith(dir_.generator, "NMake");
+            std::string all;
+            for (const auto& l : splitLines(read(target + "/build.make"))) {
+                if (!startsWith(l, "\t")) continue;
+                all += slashes(l.substr(l.find_first_not_of("\t@"))) + "\n";
+                if (stays) continue;
+                v.push_back({fs::path(target).stem().string(), all});
+                all.clear();
+            }
+            if (stays) v.push_back({fs::path(target).stem().string(), all});
         }
         return v;
     }
@@ -130,7 +139,9 @@ private:
         const fs::path here = fs::path(name).parent_path().parent_path();  // the compiler runs in sub/
 
         auto add = [&](const std::string& source, const std::string& object) -> BuildGraph::Object& {
-            auto& o = graph_.objects[object];
+            const auto [it, isNew] = graph_.objects.try_emplace(object);
+            auto& o = it->second;
+            if (!isNew) { o.inputs.push_back(source); return o; }  // its precompiled header has a line too
             o.inputs = {source, name + "/flags.make"};
             o.built = fs::exists(dir_.path / object);
             t.objects.push_back(object);
@@ -173,6 +184,8 @@ private:
             }
 
         for (auto& r : readRules(read(name + "/build.make"))) {
+            if (const auto o = graph_.objects.find(inBuild(r.target)); o != graph_.objects.end())
+                for (const auto& n : r.needs) if (n.find("cmake_pch.") != n.npos) o->second.inputs.push_back(inBuild(n));
             // A link step depends on the makefile it is written in.
             if (std::find(r.needs.begin(), r.needs.end(), name + "/build.make") == r.needs.end() || r.target.find("CMakeRelink.dir") != r.target.npos) continue;
             const auto kind = linkKind(name, r.recipe);

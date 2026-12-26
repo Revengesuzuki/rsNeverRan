@@ -116,8 +116,8 @@ public:
                 if (startsWith(l, "build ")) {
                     custom = l.find(": CUSTOM_COMMAND") != l.npos;
                     name = l.substr(6, l.find_first_of(" :", 6) - 6);
-                    name.erase(0, name.rfind('/') + 1);
-                    for (const std::string& end : {std::string(".util"), "-" + configuration_}) if (end.size() > 1 && endsWith(name, end)) name.resize(name.size() - end.size());
+                    name.erase(0, name.find_last_of("/\\") + 1);
+                    for (const std::string& end : {std::string(".util"), std::string(".exe"), "-" + configuration_}) if (end.size() > 1 && endsWith(name, end)) name.resize(name.size() - end.size());
                 }
                 const bool after = startsWith(l, "  POST_BUILD = ");
                 if (!after && !(custom && startsWith(l, "  COMMAND = "))) continue;
@@ -140,7 +140,10 @@ private:
         args.insert(args.begin(), {dir_.makeProgram, "-f", manifest});
         auto r = run(args, dir_.path, std::chrono::seconds(300));
         if (!r.started) throw CannotCheck("cannot start " + dir_.makeProgram);
-        if (r.code != 0) throw CannotCheck("ninja " + tool + " failed in " + dir_.path.string());
+        if (r.code != 0) {
+            const auto said = splitLines(run(args, dir_.path, std::chrono::seconds(300), {}, true).out);
+            throw CannotCheck("ninja " + tool + " failed in " + dir_.path.string() + (said.empty() ? "" : ": " + said.back()));
+        }
         return slashes(std::move(r.out));
     }
     // Is there a step that runs CMake when its files change?

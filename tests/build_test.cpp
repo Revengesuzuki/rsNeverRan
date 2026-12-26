@@ -2,9 +2,11 @@
 // Builds small projects for real and runs the program on them.
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cctype>
 #include <chrono>
 #include <cstdlib>
+#include <iostream>
 #include <thread>
 
 #include "buildsystem.h"
@@ -37,16 +39,24 @@ protected:
         if (!visualStudio()) a.push_back("-DCMAKE_CXX_COMPILER=" RSNR_CXX);
 #endif
         a.insert(a.end(), extra.begin(), extra.end());
-        return run(a, dir.path()).code == 0;
+        return worked(a);
     }
     bool make(const std::string& build = "b", const std::string& target = "all") {
         const std::string name = target == "all" && visualStudio() ? "ALL_BUILD" : target;
-        return run({RSNR_CMAKE, "--build", build, "--config", "Debug", "--target", name}, dir.path(), std::chrono::seconds(300)).code == 0;
+        return worked({RSNR_CMAKE, "--build", build, "--config", "Debug", "--target", name});
+    }
+    // Shows the end of the output if it did not. CI is the only place to see some generators.
+    bool worked(const std::vector<std::string>& command) const {
+        const auto r = run(command, dir.path(), std::chrono::seconds(300), {}, true);
+        if (r.code != 0) std::cout << r.out.substr(r.out.size() - std::min<std::size_t>(r.out.size(), 3000)) << std::endl;
+        return r.code == 0;
     }
     int record(const std::string& build = "b", std::vector<std::string> extra = {}) {
         std::vector<std::string> a{RSNR_PROGRAM, "record", "--build", build, "--job", build, "-o", build + ".json"};
         a.insert(a.end(), extra.begin(), extra.end());
-        return run(a, dir.path()).code;
+        const auto r = run(a, dir.path(), std::chrono::seconds(300), {}, true);
+        std::cout << r.out;
+        return r.code;
     }
     int report(std::vector<std::string> args = {"b.json"}) {
         args.insert(args.begin(), {RSNR_PROGRAM, "report", "--source", "src", "--json", "out.json"});
@@ -521,6 +531,139 @@ TEST_P(Project, HeadersThatCMakeLooksForItselfAreEnough) {
     EXPECT_EQ(seen, 1);
 }
 
+// One larger project with the habits of real ones side by side: other output directories and names,
+// object libraries, unity builds, precompiled headers, sources for one configuration, odd file names.
+TEST_P(Project, AMixedProjectIsReadCorrectly) {
+    write("CMakeLists.txt", R"(cmake_minimum_required(VERSION 3.20)
+project(Mixed VERSION 1.2 LANGUAGES C CXX)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_DEBUG_POSTFIX d)
+set(CMAKE_LINK_DEPENDS_USE_LINKER OFF)  # GNU ld does not escape the spaces in its list, and Ninja reads nonsense
+enable_testing()
+find_package(GTest REQUIRED)
+include(GoogleTest)
+set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/$<CONFIG>")
+foreach(part core whole objects unity pch shared "odd (dir) x")
+  add_subdirectory("${part}")
+endforeach()
+add_subdirectory(own)
+)");
+    // A library with C, a generated source and a version, and its tests under another file name.
+    write("core/CMakeLists.txt", R"(
+add_custom_command(OUTPUT made.cpp COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_CURRENT_SOURCE_DIR}/made.cpp.in made.cpp DEPENDS made.cpp.in)
+add_library(core STATIC core.c "${CMAKE_CURRENT_BINARY_DIR}/made.cpp")
+add_executable(unit.core-1.2 core_test.cpp a/same.cpp b/same.cpp $<$<CONFIG:Release>:release_only.cpp>)
+set_target_properties(unit.core-1.2 PROPERTIES OUTPUT_NAME core-tests DEBUG_POSTFIX -dbg)
+target_link_libraries(unit.core-1.2 PRIVATE core GTest::gtest_main)
+gtest_discover_tests(unit.core-1.2 TEST_PREFIX core: PROPERTIES LABELS core)
+add_executable(variant core_test.cpp)
+target_compile_definitions(variant PRIVATE VARIANT)
+target_link_libraries(variant PRIVATE core GTest::gtest_main)
+add_test(NAME variant COMMAND ${CMAKE_COMMAND} -E env "MODE=a b" $<TARGET_FILE:variant> --gtest_filter=-*.LeftOut)
+)");
+    write("core/core.c", "int core(void) { return 1; }\n");
+    write("core/made.cpp.in", "int made() { return 2; }\n");
+    write("core/core_test.cpp", gtest("extern \"C\" int core(void);\nint made();\nTEST(Core, C) { EXPECT_EQ(core() + made(), 3); }\n#ifdef VARIANT\nTEST(Core, OnlyInTheVariant) {}\nTEST(Core, LeftOut) {}\n#endif\n"));
+    write("core/a/same.cpp", gtest("TEST(SameA, Runs) {}\n"));
+    write("core/b/same.cpp", gtest("TEST(SameB, Runs) {}\n"));
+    write("core/release_only.cpp", gtest("TEST(Release, Only) {}\n"));
+    // Nothing but tests in a library that is linked as a whole, and next to it one that is not.
+    write("whole/CMakeLists.txt", R"(
+add_library(whole STATIC whole.cpp)
+target_link_libraries(whole PRIVATE GTest::gtest)
+add_library(lost STATIC lost.cpp)
+target_link_libraries(lost PRIVATE GTest::gtest)
+add_executable(all_of_it main.cpp)
+if(CMAKE_VERSION VERSION_LESS 3.24)
+  target_sources(all_of_it PRIVATE whole.cpp)
+else()
+  target_link_libraries(all_of_it PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,whole>")
+endif()
+target_link_libraries(all_of_it PRIVATE lost GTest::gtest)
+add_test(NAME all_of_it COMMAND all_of_it)
+)");
+    write("whole/main.cpp", gtest("int main(int c, char** v) { testing::InitGoogleTest(&c, v); return RUN_ALL_TESTS(); }\n"));
+    write("whole/whole.cpp", gtest("TEST(Whole, Runs) {}\n"));
+    write("whole/lost.cpp", gtest("TEST(Whole, Lost) {}\n"));
+    write("objects/CMakeLists.txt", R"(
+add_library(cases OBJECT one.cpp deep/one.cpp)
+target_link_libraries(cases PUBLIC GTest::gtest)
+add_library(more OBJECT more.cpp)
+target_link_libraries(more PUBLIC GTest::gtest)
+add_executable(objects $<TARGET_OBJECTS:more>)
+target_link_libraries(objects PRIVATE cases GTest::gtest_main)
+add_test(NAME objects COMMAND objects)
+)");
+    write("objects/one.cpp", gtest("TEST(Objects, One) {}\n"));
+    write("objects/deep/one.cpp", gtest("TEST(Objects, DeepOne) {}\n"));
+    write("objects/more.cpp", gtest("TEST(Objects, More) {}\n"));
+    write("unity/CMakeLists.txt", R"(
+add_executable(unity a.cpp b.cpp alone.cpp)
+set_target_properties(unity PROPERTIES UNITY_BUILD ON)
+set_source_files_properties(alone.cpp PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
+target_link_libraries(unity PRIVATE GTest::gtest_main)
+add_test(NAME unity COMMAND unity)
+)");
+    write("unity/a.cpp", gtest("TEST(Unity, A) {}\n"));
+    write("unity/b.cpp", gtest("#include \"cases.inc\"\nTEST(Unity, B) {}\n#if 0\nTEST(Unity, Never) {}\n#endif\n"));
+    write("unity/cases.inc", "TEST(Unity, Included) {}\n");
+    write("unity/alone.cpp", gtest("TEST(Unity, Alone) {}\n"));
+    // No file here includes GoogleTest itself.
+    write("pch/CMakeLists.txt", R"(
+add_executable(pch p.cpp own.cpp)
+target_precompile_headers(pch PRIVATE <gtest/gtest.h> "fixture.h")
+target_link_libraries(pch PRIVATE GTest::gtest_main)
+add_test(NAME pch COMMAND pch)
+add_executable(pch_again q.cpp)
+target_precompile_headers(pch_again REUSE_FROM pch)
+target_link_libraries(pch_again PRIVATE GTest::gtest_main)
+add_executable(other EXCLUDE_FROM_ALL other.cpp)
+target_link_libraries(other PRIVATE GTest::gtest_main)
+)");
+    write("pch/fixture.h", "struct Fixture : testing::Test {};\n");
+    write("pch/p.cpp", "TEST(Pch, Runs) {}\nTEST_F(Fixture, Runs) {}\n");
+    write("pch/own.cpp", "#include \"fixture2.h\"\nTEST_F(Own, Runs) {}\n");
+    write("pch/fixture2.h", "struct Own : testing::Test {};\n");
+    write("pch/q.cpp", "TEST(Pch, NotStarted) {}\n");
+    write("pch/other.cpp", gtest("TEST(Pch, NotBuilt) {}\n"));
+    write("shared/CMakeLists.txt", R"(
+set(CMAKE_WINDOWS_EXPORT_ALL_SYMBOLS ON)
+add_library(engine SHARED engine.cpp)
+set_target_properties(engine PROPERTIES VERSION 1.2.3 SOVERSION 1 OUTPUT_NAME engine-1)
+add_library(plugin MODULE plugin.cpp)
+target_link_libraries(plugin PRIVATE engine)
+add_executable(engine_test engine_test.cpp)
+set_target_properties(engine_test PROPERTIES VERSION 1.2 FOLDER "Tests/Engine")
+target_link_libraries(engine_test PRIVATE engine GTest::gtest_main)
+gtest_add_tests(TARGET engine_test)
+add_custom_command(TARGET engine_test POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:plugin> $<TARGET_FILE_DIR:engine_test>)
+)");
+    write("shared/engine.cpp", "int engine() { return 1; }\n");
+    write("shared/plugin.cpp", "int engine();\nint plugin() { return engine(); }\n");
+    write("shared/engine_test.cpp", gtest("int engine();\nTEST(Engine, Runs) { EXPECT_EQ(engine(), 1); }\n"));
+    write("odd (dir) x/CMakeLists.txt", "add_executable(odd \"a b + c.cpp\" \"x,y=z.cpp\")\ntarget_link_libraries(odd PRIVATE GTest::gtest_main)\nadd_test(NAME odd COMMAND odd)\n");
+    write("odd (dir) x/a b + c.cpp", gtest("TEST(Odd, Runs) {}\n"));
+    write("odd (dir) x/x,y=z.cpp", gtest("TEST(Odd, Comma) {}\n"));
+    // A project of its own inside, which has its own solution in Visual Studio.
+    write("own/CMakeLists.txt", R"(project(Own CXX)
+add_executable(own own.cpp)
+target_link_libraries(own PRIVATE GTest::gtest_main)
+set_target_properties(own PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR} RUNTIME_OUTPUT_DIRECTORY_DEBUG ${PROJECT_BINARY_DIR}/dbg)
+add_test(NAME own COMMAND own WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
+)");
+    write("own/own.cpp", gtest("TEST(Own, Project) {}\n"));
+
+    ASSERT_TRUE(configure());
+    ASSERT_TRUE(make());
+    ASSERT_EQ(run({"ctest", "-C", "Debug"}, dir.path() / "b").code, 0) << "the suite must be green";
+    ASSERT_EQ(record(), 0);
+    EXPECT_EQ(report(), 1);
+    EXPECT_EQ(causes, (Causes{{"Core.LeftOut", "not-in-ctest"}, {"Release.Only", "condition-false"}, {"Whole.Lost", "not-linked"}, {"Unity.Never", "compiled-out"},
+                              {"Pch.NotStarted", "not-in-ctest"}, {"Pch.NotBuilt", "target-not-built"}})) << text;
+    EXPECT_EQ(seen, 19) << text;
+}
+
 TEST_P(SeveralConfigurations, AreRecordedOneAtATime) {
     cmakeLists("add_executable(t t.cpp)\ntarget_link_libraries(t GTest::gtest_main)\nadd_test(NAME t COMMAND t)\n");
     write("t.cpp", gtest("TEST(A, B) {}\n#ifdef NDEBUG\nTEST(A, OnlyInRelease) {}\n#endif\n"));
@@ -650,9 +793,126 @@ target_link_libraries(app product)
 }
 #endif
 
+TEST_P(Project, NamesOutsideAsciiAreRead) {
+#ifdef _MSC_VER
+    if (!visualStudio()) GTEST_SKIP() << "nmake cannot link such a program, and Ninja wants to compile the files again every time";
+#endif
+    const std::string sub = "gr\xC3\xB6\xC3\x9F" "e";  // größe
+    cmakeLists("add_subdirectory(" + sub + ")\n");
+    write(sub + "/CMakeLists.txt", "if(MSVC)\n  add_compile_options(/utf-8)\nendif()\nadd_executable(t \xC3\xA7" "ay.cpp)\ntarget_link_libraries(t GTest::gtest_main)\nadd_test(NAME t COMMAND t)\n");
+    write(sub + "/\xC3\xA7" "ay.cpp", gtest("#include \"\xC3\xA9.h\"\nTEST(Name, Turkish) {}\n"));
+    write(sub + "/\xC3\xA9.h", "TEST(Name, French) {}\n");
+    write(sub + "/\xE6\xB8\xAC.cpp", gtest("TEST(Name, Nowhere) {}\n"));
+    ASSERT_TRUE(configure());
+    ASSERT_TRUE(make());
+    ASSERT_EQ(record(), 0);
+    EXPECT_EQ(report(), 1);
+    EXPECT_EQ(causes, (Causes{{"Name.Nowhere", "no-build-file"}})) << text;
+    EXPECT_EQ(seen, 2) << text;
+}
+
+TEST_P(Project, ABuildThatNeverChecksCMakeCanBeRecorded) {
+    cmakeLists("set(CMAKE_SUPPRESS_REGENERATION ON)\nset_property(GLOBAL PROPERTY USE_FOLDERS ON)\nadd_executable(t t.cpp)\ntarget_link_libraries(t GTest::gtest_main)\nadd_test(NAME t COMMAND t)\n");
+    write("t.cpp", gtest("TEST(A, B) {}\n"));
+    write("n.cpp", gtest("TEST(A, Nowhere) {}\n"));
+    ASSERT_TRUE(configure());
+    ASSERT_TRUE(make());
+    ASSERT_EQ(record(), 0);
+    EXPECT_EQ(report(), 1);
+    EXPECT_EQ(causes, (Causes{{"A.Nowhere", "no-build-file"}})) << text;
+    write("t.cpp", gtest("TEST(A, C) {}\n"));
+    EXPECT_EQ(record(), 2) << "the source changed";
+}
+
+TEST_P(Project, TheTargetThatStartsTheTestsIsNamed) {
+    cmakeLists(R"(
+add_executable(t t.cpp)
+target_link_libraries(t GTest::gtest_main)
+add_custom_target(check COMMAND ${CMAKE_COMMAND} -E env "A=b c" $<TARGET_FILE:t> --gtest_brief=1)
+add_subdirectory(sub)
+)");
+    write("t.cpp", gtest("TEST(A, B) {}\n"));
+    write("sub/CMakeLists.txt", R"(
+add_executable(after after.cpp)
+target_link_libraries(after GTest::gtest_main)
+add_custom_command(TARGET after POST_BUILD COMMAND after)
+add_executable(never never.cpp)
+target_link_libraries(never GTest::gtest_main)
+add_custom_command(TARGET never POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:never> copy)
+)");
+    write("sub/after.cpp", gtest("TEST(After, B) {}\n"));
+    write("sub/never.cpp", gtest("TEST(Never, B) {}\n"));
+    const std::string exe = visualStudio() || std::string(RSNR_PROGRAM).find(".exe") != std::string::npos ? ".exe" : "";
+    auto says = [&](const std::string& s) { return text.find(s) != text.npos; };
+    ASSERT_TRUE(configure());
+    ASSERT_TRUE(make());
+    ASSERT_EQ(record(), 0);
+    EXPECT_EQ(report(), 2) << "CTest lists nothing";
+    EXPECT_TRUE(says("the build step \"check\" starts " + program("t") + exe + "; if CI runs that, record with --direct t" + exe)) << text;
+    EXPECT_TRUE(says("the build step \"after\" starts sub/" + program("after") + exe)) << text;
+    EXPECT_TRUE(says("if CI starts sub/" + program("never") + exe + " itself, record with --direct never" + exe)) << text;
+    ASSERT_EQ(record("b", {"--direct", "t", "--direct", "after", "--direct", "never"}), 0);
+    EXPECT_EQ(report(), 0) << text;
+
+    write("CMakeLists.txt", readFile(dir.path() / "src/CMakeLists.txt") + "add_test(NAME never COMMAND never)\n");
+    ASSERT_TRUE(configure());
+    ASSERT_TRUE(make());
+    ASSERT_EQ(record(), 0);
+    EXPECT_EQ(report(), 1);
+    EXPECT_EQ(causes, (Causes{{"A.B", "not-in-ctest"}, {"After.B", "not-in-ctest"}}));
+    EXPECT_TRUE(says("does not start for this test; the build step \"check\" starts")) << text;
+}
+
+#ifdef RSNR_VISUAL_STUDIO
+// What only this generator does.
+class OnlyVisualStudio : public Project {
+protected:
+    void SetUp() override {
+        write("t.cpp", gtest("#include \"h.h\"\nTEST(A, Runs) {}\n#if 0\nTEST(A, Never) {}\n#endif\n"));
+        write("h.h", "TEST(A, InTheHeader) {}\n");
+        write("lost.cpp", gtest("TEST(A, Lost) {}\n"));
+        cmakeLists("add_library(lib STATIC lost.cpp)\ntarget_link_libraries(lib GTest::gtest)\nadd_executable(t t.cpp)\ntarget_link_libraries(t lib GTest::gtest_main)\nadd_test(NAME t COMMAND t)\n");
+    }
+    void check(const std::vector<std::string>& options) {
+        ASSERT_TRUE(configure("b", options));
+        ASSERT_TRUE(make());
+        ASSERT_EQ(record(), 0);
+        EXPECT_EQ(report(), 1);
+        EXPECT_EQ(causes, (Causes{{"A.Never", "compiled-out"}, {"A.Lost", "not-linked"}})) << text;
+        EXPECT_EQ(seen, 2) << text;
+        write("h.h", "TEST(A, Another) {}\n");
+        EXPECT_EQ(record(), 2) << "the header changed";
+    }
+};
+INSTANTIATE_TEST_SUITE_P(With, OnlyVisualStudio, ::testing::Values(RSNR_VISUAL_STUDIO));
+
+TEST_P(OnlyVisualStudio, ClangIsAnotherToolset) { check({"-T", "ClangCL"}); }
+TEST_P(OnlyVisualStudio, OneConfigurationWithAnotherName) { check({"-DCMAKE_CONFIGURATION_TYPES=Debug;Check Release", "-DCMAKE_CXX_FLAGS_CHECK RELEASE=/O2", "-DCMAKE_EXE_LINKER_FLAGS_CHECK RELEASE="}); }
+TEST_P(OnlyVisualStudio, ModulesAreObjectsToo) {
+    cmakeLists(R"(
+set(CMAKE_CXX_STANDARD 20)
+add_library(lib STATIC lost.cpp)
+target_link_libraries(lib GTest::gtest)
+target_sources(lib PUBLIC FILE_SET CXX_MODULES FILES one.ixx two.cppm)
+add_executable(t t.cpp)
+target_link_libraries(t lib GTest::gtest_main)
+add_test(NAME t COMMAND t)
+)");
+    write("CMakeLists.txt", "cmake_minimum_required(VERSION 3.28)\n" + readFile(dir.path() / "src/CMakeLists.txt").substr(37));
+    write("one.ixx", "export module one;\nexport int one() { return 1; }\n");
+    write("two.cppm", "export module two;\nimport one;\nexport int two() { return one() + 1; }\n");
+    write("t.cpp", gtest("#include \"h.h\"\nimport two;\nTEST(A, Runs) { EXPECT_EQ(two(), 2); }\n#if 0\nTEST(A, Never) {}\n#endif\n"));
+    check({});
+}
+#endif
+
 #ifdef RSNR_HAVE_BOOST
 class OneGenerator : public Project {};  // it takes long to compile
+#ifdef RSNR_VISUAL_STUDIO
+INSTANTIATE_TEST_SUITE_P(With, OneGenerator, ::testing::Values("Ninja", RSNR_VISUAL_STUDIO));
+#else
 INSTANTIATE_TEST_SUITE_P(With, OneGenerator, ::testing::Values("Ninja"));
+#endif
 TEST_P(OneGenerator, BoostTest) {
     cmakeLists(R"(
 add_library(lib STATIC lost.cpp)
@@ -705,16 +965,17 @@ protected:
                                                             root + "/b/sub/CMakeFiles/st.dir\n" + root + "/b/CMakeFiles/off.dir\n" + root + "/b/CMakeFiles/RUN_TESTS.dir\n");
         for (const std::string source : {"CMakeLists.txt", "t.cpp", "x/t.cpp", "h.h", "sh.cpp", "ob.cpp", "in & out.cpp", "c.c", "u.cpp", "off.cpp", "release.cpp"}) dir.write("s/" + source, "");
         dir.write("b/unity_0_cxx.cxx", "");
+        dir.write("b/ZERO_CHECK.vcxproj", "");
         const std::string s = root + "/s/";
         project("ALL_BUILD", "Utility", "", "", "<ProjectReference Include=\"" + root + "/b/t.vcxproj\">\n</ProjectReference>\n");
-        project("t", "Application", ".exe", "Debug\\sh.lib;$(Configuration)\\st.lib;kernel32.lib;%(AdditionalDependencies)",
+        project("t", "Application", ".exe", "Debug\\sh.lib;/WHOLEARCHIVE:$(Configuration)\\st.lib;kernel32.lib;%(AdditionalDependencies)",
                 "<ClCompile Include=\"" + s + "t.cpp\" />\n<ClCompile Include=\"" + s + "x/t.cpp\">\n<ObjectFileName>$(IntDir)x/t.cpp.obj</ObjectFileName>\n</ClCompile>\n"
                 "<Object Include=\"" + root + "/b/ob.dir/$(Configuration)/ob.obj\" />\n"
                 "<ClCompile Include=\"" + s + "release.cpp\">\n<ExcludedFromBuild Condition=\"'$(Configuration)|$(Platform)'=='Debug|x64'\">true</ExcludedFromBuild>\n</ClCompile>\n"
                 "<ProjectReference Include=\"" + root + "/b/sh.vcxproj\" />\n<ProjectReference Include=\"" + root + "/b/ob.vcxproj\" />\n<ProjectReference Include=\"" + root + "/b/sub/st.vcxproj\" />\n");
         project("sh", "DynamicLibrary", ".dll", "kernel32.lib", "<ClCompile Include=\"" + s + "sh.cpp\" />\n");
         project("ob", "StaticLibrary", ".lib", "", "<ClCompile Include=\"" + s + "ob.cpp\" />\n", "ob.dir\\Debug\\");
-        project("sub/st", "StaticLibrary", ".lib", "", "<ClCompile Include=\"" + s + "in &amp; out.cpp\" />\n<ClCompile Include=\"" + s + "c.c\" />\n"
+        project("sub/st", "StaticLibrary", ".lib", "", "<ClCompile Include=\"" + s + "in &amp; %6Fut.cpp\" />\n<ClCompile Include=\"" + s + "c.c\" />\n"
                 "<ClCompile Include=\"" + root + "/b/unity_0_cxx.cxx\" IncludeInUnityFile=\"false\" CustomUnityFile=\"true\">\n</ClCompile>\n"
                 "<ClCompile Include=\"" + s + "u.cpp\" IncludeInUnityFile=\"true\" CustomUnityFile=\"true\">\n</ClCompile>\n");
         project("off", "Application", ".exe", "", "<ClCompile Include=\"" + s + "off.cpp\" />\n");
@@ -723,6 +984,8 @@ protected:
         dir.write("b/CMakeFiles/generate.stamp", "# CMake generation timestamp file for this directory.\n");
         log("t.dir/Debug/t.tlog", "^" + s + "t.cpp|" + s + "x/t.cpp\n" + s + "h.h\n^" + s + "t.cpp\n//?/" + s + "own.h\n");
         dir.write("s/own.h", "");
+        log("sh.dir/Debug/sh.tlog", "^" + s + "sh.cpp\n");
+        log("ob.dir/Debug/ob.tlog", "^" + s + "ob.cpp\n");
         log("sub/st.dir/Debug/a_target.7C953F87.tlog", "^" + root + "/b/unity_0_cxx.cxx\n" + s + "u.cpp\n");
         for (const std::string o : {"t.dir/Debug/t.obj", "t.dir/Debug/x/t.cpp.obj", "sh.dir/Debug/sh.obj", "ob.dir/Debug/ob.obj", "sub/st.dir/Debug/in & out.obj", "sub/st.dir/Debug/c.obj", "sub/st.dir/Debug/unity_0_cxx.obj"}) dir.write("b/" + o, "");
         for (const std::string l : {"Debug/sh.lib", "Debug/sh.dll", "Debug/st.lib", "Debug/t.exe"}) dir.write("b/" + l, "");
@@ -746,7 +1009,7 @@ protected:
     void log(const std::string& where, const std::string& text) {
         std::string wide = "\xff\xfe";
         for (char c : text) { wide += c; wide += '\0'; }
-        dir.write("b/" + where + "/CL.read.1.tlog", wide);
+        dir.write("b/" + where + (where == "ob.dir/Debug/ob.tlog" ? "/Microsoft.Build.CPPTasks.CL.read.1.tlog" : "/CL.read.1.tlog"), wide);
     }
     std::unique_ptr<BuildSystem> open(const std::string& configuration = "") {
         return openVisualStudio({fs::canonical(dir.path() / "b"), root + "/b", "Visual Studio 18 2026", "", "cmake", configuration});
@@ -793,6 +1056,19 @@ TEST_F(VisualStudioFiles, TellWhetherTheBuildIsFinished) {
     }
     fs::remove(dir.path() / "s/own.h");
     EXPECT_THROW(open()->requireFinished({}), CannotCheck) << "a header is gone";
+    fs::remove(dir.path() / "b/sh.dir/Debug/sh.tlog/CL.read.1.tlog");
+    EXPECT_THROW(open(), CannotCheck) << "nothing says what was read";
+}
+
+TEST_F(VisualStudioFiles, WithoutZeroCheckTheInstallScriptsNameTheDirectories) {
+    for (const std::string f : {"ZERO_CHECK.vcxproj", "CMakeFiles/generate.stamp.list"}) fs::remove(dir.path() / "b" / f);
+    dir.write("b/cmake_install.cmake", "# Install script for directory: " + root + "/s\n");
+    dir.write("b/CMakeFiles/cmake.check_cache", "");
+    const auto build = open();
+    EXPECT_NO_THROW(build->requireFinished({}));
+    EXPECT_EQ(build->graph().cmakeFiles, std::vector<std::string>{root + "/s/CMakeLists.txt"});
+    age("b/CMakeFiles/cmake.check_cache", 100);
+    EXPECT_THROW(open()->requireFinished({}), CannotCheck);
 }
 
 #ifdef _WIN32
@@ -803,6 +1079,18 @@ TEST_F(VisualStudioFiles, AreRefusedWhereNothingIsRecorded) {
     _putenv_s("LOCALAPPDATA", before.c_str());
 }
 #endif
+
+TEST(Commands, NameTheProgramsTheyStart) {
+    using V = std::vector<std::string>;
+    EXPECT_EQ(programsStarted("cd /b/sub && ./t --x"), V{"/b/sub/t"});
+    EXPECT_EQ(programsStarted("A=1 bin/t; /usr/bin/cmake -E env --unset=X \"B=1 2\" /b/my\\ t"), (V{"bin/t", "/b/my t"}));
+    EXPECT_EQ(programsStarted("/usr/bin/cmake -E copy /b/t /b/u"), V{"/usr/bin/cmake"}) << "a copy is no start";
+    EXPECT_EQ(programsStarted("strip t"), V{"strip"});
+#ifdef _WIN32
+    EXPECT_EQ(programsStarted("C:/Windows/system32/cmd.exe /C \"cd /D C:/b && \"C:/b/a b/t.exe\" -x\""), V{"C:/b/a b/t.exe"});
+    EXPECT_EQ(programsStarted("setlocal\r\ncd C:/b\r\nif %errorlevel% neq 0 goto :cmEnd\r\nC:/b/Debug/t.exe\r\n").back(), "C:/b/Debug/t.exe");
+#endif
+}
 
 TEST(Depfiles, ListWhatTheCompilerRead) {
     using V = std::vector<std::string>;

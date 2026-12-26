@@ -49,13 +49,19 @@ Missed tests: 193 cases made on purpose in 15 projects of the second trial, none
 
 ## State and next steps
 
-0.4.0 is out (26 December). New since 0.3.0: Visual Studio's generator, doctest before 2.3.6, builds with a target that runs every time, Boost.Test tried on macOS and Windows. 139 tests pass on Linux with GCC and Clang. The suite also passes on macOS and on Windows with Visual C++, there with Visual Studio's generator too.
+0.5.0 is out (26 December). New since 0.4.0: the report names the custom target or `POST_BUILD` step that starts a test program, and a larger mixed project is part of the test suite. That project and its smaller relatives found these errors, all fixed:
 
-1. The Visual Studio generator has seen this repository and the test projects only. Try it on other projects without putting their names into Actions, for example on a Windows computer or with projects made for the purpose.
-2. Boost.Test with the Visual Studio generator. The test for it runs with Ninja only, because it compiles for a long time.
-3. Tests that a project starts through a custom target instead of CTest (3 of 87 projects) need `--direct`. Perhaps the report can name the target.
-4. Bazel, Meson and Xcode are not planned.
-5. From 21 January only audit and bug fixes.
+- Tests that get GoogleTest, Catch2 or doctest only through a precompiled header were not checked (seen with GCC and every generator).
+- File names with letters outside ASCII did not match what GoogleTest lists. On Windows the program now runs with the UTF-8 code page.
+- A build with `CMAKE_SUPPRESS_REGENERATION` could not be recorded.
+- Visual Studio: a project with C++20 modules keeps its log under another name, so its headers were not seen. As a precaution, `/WHOLEARCHIVE:` before the name of a library is now read too.
+
+153 tests pass on Linux with GCC and Clang. The suite also passes on macOS and on Windows with Visual C++, there with Visual Studio's generator too, Boost.Test included.
+
+1. Try the Visual Studio generator on other people's projects on a Windows computer. Their names must not go into Actions, and there is no such computer to use yet.
+2. Repeat the Linux trial with projects that use precompiled headers. The earlier ones were counted as "unknown framework" there, so the old numbers say nothing about them.
+3. Bazel, Meson and Xcode are not planned.
+4. From 21 January only audit and bug fixes.
 
 Fourth trial, 26 December: 22 projects with doctest and 26 with Boost.Test, 12,422 tests of these two, one Linux build each with Ninja, `-O0` and every option that looked like "build the tests". No false alarm. 582 reported, all checked by hand. It found that doctest 1.1 could not be asked and that a header written by an always-running target looked like an unfinished build. The names of earlier trials were not kept, so a few projects may have been in them too. Another 30 projects or so did not configure or compile here and say nothing.
 
@@ -85,6 +91,11 @@ Windows without a runner: Wine 9 with the Windows builds of CMake and Ninja and 
 - MSBuild is not started. `-question` answers whether a build is finished, but it counts custom targets that always run. Times are compared, as with Makefiles.
 - Visual Studio's file lists leave out everything below `TEMP` and `AppData`. A project there is refused, because a changed header would go unnoticed. The tests of this repository use the build directory on Windows for that reason.
 - In Ninja's explanations, a missing `CMakeFiles/NAME` means a custom target that always runs. Any other reason to build again is taken as an unfinished build.
+- The step that starts a test program is read from the generator's files, where variables and generator expressions are already resolved. Only a direct start or one through `cmake -E env` counts, because `strip t` or a copy looks much the same. The tool does not count such tests as started by itself: it cannot know whether CI builds that target.
+- Without regeneration rules the list of CMake files comes from the `cmake_install.cmake` files, which name their source directory.
+- If Visual Studio leaves no log of what it read for a project, the build is refused.
+- With Visual C++, file names outside ASCII are only tested with Visual Studio's generator. nmake cannot link such a program and Ninja never finishes the build.
+- The mixed test project switches `CMAKE_LINK_DEPENDS_USE_LINKER` off. Without it, CMake 4.5, GNU ld and Ninja together never finish a build with spaces in its names. CMake 3.28 does not have the problem. A `&` or an apostrophe in a directory name has the same effect with Ninja 1.11, so the project has neither.
 - The Visual Studio tests take minutes, so CI has its own choice for them.
 - A target name is not a mention of a source file. Only commands the project defines itself, `set`, `list` and `foreach` can turn a bare word into one.
 - A glob whose files go only to a custom target (clang-format, cppcheck) is not a mention.

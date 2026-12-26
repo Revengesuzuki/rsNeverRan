@@ -33,7 +33,7 @@ add_library(rsnr STATIC
 target_include_directories(rsnr PUBLIC src)
 target_compile_options(rsnr PRIVATE ${RSNR_WARNINGS})
 
-add_executable(rsneverran src/main.cpp)
+add_executable(rsneverran src/main.cpp $<$<BOOL:${MSVC}>:src/utf8.manifest>)
 target_link_libraries(rsneverran PRIVATE rsnr)
 target_compile_options(rsneverran PRIVATE ${RSNR_WARNINGS})
 

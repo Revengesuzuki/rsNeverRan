@@ -39,7 +39,7 @@ It has been tried on
 - Windows with Visual C++ on GitHub's `windows-2025` runner, GoogleTest 1.15, Catch2 3.7, doctest 2.4 and Boost.Test 1.87, with Ninja, Ninja Multi-Config, NMake and Visual Studio 2026
 - macOS 15 (Apple silicon) with Homebrew's GoogleTest, Catch2, doctest and Boost.Test
 
-CMake 3.16 to 4.5 made the Makefile builds. The Visual Studio generator is new in 0.4.0. It has recorded this repository and the small projects of its test suite, but no other project yet. Boost.Test was not tried with it.
+CMake 3.16 to 4.5 made the Makefile builds. With the Visual Studio generator, only this repository and the projects of its test suite have been recorded. One of these projects is larger and mixes object libraries, unity builds, precompiled headers, shared libraries, renamed programs and file names with spaces. Every generator gives the same result for it. The ClangCL toolset and C++20 modules were tried with one small project each.
 
 ## One record per CI job
 
@@ -71,7 +71,7 @@ jobs:
       # install Ninja and your libraries, then:
       - run: cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=${{ matrix.compiler }}
       - run: cmake --build build
-      - uses: Revengesuzuki/rsNeverRan@v0.4.0
+      - uses: Revengesuzuki/rsNeverRan@v0.5.0
         with:
           command: record
           job: ${{ matrix.compiler }}
@@ -88,7 +88,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: records
-      - uses: Revengesuzuki/rsNeverRan@v0.4.0
+      - uses: Revengesuzuki/rsNeverRan@v0.5.0
         with:
           command: report
           records: records/*/rsneverran.json
@@ -111,7 +111,9 @@ The report prints one GitHub annotation per file and writes a table to the job s
 
 Exit code 0 means nothing was found. Exit code 2 means something could not be checked: an unfinished build, a binary that would not list its tests, a record from another commit, a build with none of the tests in it, or a project that calls `enable_testing()` and then registers no test. It is never reported as a pass.
 
-If CI starts a binary without CTest, tell `record` with `--direct NAME`. If a test is left out on purpose, put it in a file for `--allow`, with the reason:
+If CI starts a binary without CTest, tell `record` with `--direct NAME`. When a custom target or a `POST_BUILD` command of the project starts it, the report names that step and the option to add. A program started through a script or a tool like Valgrind is not recognised.
+
+If a test is left out on purpose, put it in a file for `--allow`, with the reason:
 
 ```
 tests/gpu_test.cpp            # needs a graphics card
@@ -128,6 +130,9 @@ A line that no longer matches anything is mentioned in the report.
 - A custom target that runs in every build, for example to write the Git version into a header, makes Ninja want to build again every time. rsNeverRan then compares the times of the files. It does not know whether the custom target would write something new.
 - With Makefiles and Visual Studio, only compiling, linking and CMake itself are checked for being up to date. If the input of another custom command changed after the build, rsNeverRan does not notice.
 - CMake before 3.20 looks for the headers of a Makefile build itself and does not understand `#if`. A test in a header that is included under a condition can then end up as "could not be checked".
+- If a project sets `CMAKE_SUPPRESS_REGENERATION`, CMake does not write down which files it read. rsNeverRan then checks only that no `CMakeLists.txt` changed after the build. It does not notice a changed `.cmake` file.
+- With GNU ld, Ninja and a recent CMake, a build is called unfinished if a directory or source file has a space in its name. The linker writes a list of its inputs that Ninja misreads, so Ninja itself wants to link again every time. Configure with `-DCMAKE_LINK_DEPENDS_USE_LINKER=OFF`.
+- With Visual C++ and Ninja, a build is called unfinished if letters outside ASCII are in the path of a header, because Ninja wants to compile such files again every time. Visual Studio's generator can be used instead.
 - With Visual Studio, a change of compiler options after the build is not noticed. Visual Studio does not record the headers it reads in the temporary directory and in `AppData`, so a project in there gets exit code 2.
 - doctest before 2.3.6 lists its tests without a file and a line. If two files in one program use the same test name and one of the tests is lost, nothing is reported.
 - If a project does not use CTest at all, every test in a finished binary counts as started.
