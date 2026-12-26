@@ -6,9 +6,9 @@ on:
   workflow_dispatch:
     inputs:
       system:
-        description: macOS and Windows minutes are expensive
+        description: macOS and Windows minutes are expensive. visual-studio runs only the tests of that generator, which are slow
         type: choice
-        options: [linux, macos, windows, all]
+        options: [linux, macos, windows, visual-studio, all]
         default: linux
 
 permissions:
@@ -63,11 +63,12 @@ jobs:
           command: report
 
   windows:
-    if: inputs.system == 'windows' || inputs.system == 'all'
+    if: inputs.system == 'windows' || inputs.system == 'visual-studio' || inputs.system == 'all'
     runs-on: windows-2025
     timeout-minutes: 25
     env:
       CMAKE_PREFIX_PATH: ${{ github.workspace }}/../deps
+      CTEST_ARGS: ${{ inputs.system == 'visual-studio' && '-R VisualStudio' || inputs.system == 'windows' && '-E Project.*VisualStudio' || '' }}
     steps:
       - uses: actions/checkout@v7
       # Only the headers Boost.Test needs. A whole Boost takes minutes to unpack here.
@@ -97,7 +98,7 @@ jobs:
           cmake --build ../dt --target install > nul || exit /b 1
           cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=cl -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS="/EHsc /WX" -DRSNR_REQUIRE_ALL=ON || exit /b 1
           cmake --build build || exit /b 1
-          ctest --test-dir build --output-on-failure -j4 || exit /b 1
+          ctest --test-dir build --output-on-failure -j4 %CTEST_ARGS% || exit /b 1
       - uses: ./
         with:
           command: record
