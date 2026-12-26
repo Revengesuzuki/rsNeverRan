@@ -72,7 +72,7 @@ jobs:
     env:
       CMAKE_PREFIX_PATH: ${{ github.workspace }}/../deps
       RECORDED: ${{ (inputs.system == 'windows' || inputs.only) && 'build' || 'build-vs' }}  # the second one with Visual Studio's generator
-      CTEST_ARGS: ${{ inputs.only && format('-R {0}', inputs.only) || inputs.system == 'visual-studio' && '-R Visual.?Studio' || inputs.system == 'windows' && '-E /.*Visual.?Studio' || '' }}
+      CTEST_ARGS: ${{ inputs.only && format('-R "{0}"', inputs.only) || inputs.system == 'visual-studio' && '-R Visual.?Studio' || inputs.system == 'windows' && '-E /.*Visual.?Studio' || '' }}
     steps:
       - uses: actions/checkout@v7
       # Only the headers Boost.Test needs. A whole Boost takes minutes to unpack here.
