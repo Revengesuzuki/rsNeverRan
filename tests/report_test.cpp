@@ -478,14 +478,14 @@ TEST(BuildFiles, PutsFileNamesTogether) {
     EXPECT_EQ(b.find("sub/io_check.cpp").where, "sub/CMakeLists.txt:1");
 }
 
-// my_test(unit/TagTest) compiles unit/TagTest.cpp. The name is short, but the file is there.
+// my_test(unit/DayTest) compiles unit/DayTest.cpp. The name is short, but the file is there.
 TEST(BuildFiles, AShortNameWithItsFileIsAMention) {
     TempDir d;
-    d.write("tests/CMakeLists.txt", "my_test(unit/TagTest)\nMy_Test(Clock)\nset(NAMES Plain)\nmessage(Told)\nadd_executable(Target other.cpp)\n# Remark\nmy_test(unit/Away)\nfunction(my_test NAME)\nendfunction()\n");
-    for (const auto* f : {"unit/TagTest.cpp", "Clock.cc", "Plain.cpp", "Told.cpp", "Target.cpp", "Remark.cpp", "deep/unit/Away.cpp"}) d.write(std::string("tests/") + f, "");
+    d.write("tests/CMakeLists.txt", "my_test(unit/DayTest)\nMy_Test(Clock)\nset(NAMES Plain)\nmessage(Told)\nadd_executable(Target other.cpp)\n# Remark\nmy_test(unit/Away)\nfunction(my_test NAME)\nendfunction()\n");
+    for (const auto* f : {"unit/DayTest.cpp", "Clock.cc", "Plain.cpp", "Told.cpp", "Target.cpp", "Remark.cpp", "deep/unit/Away.cpp"}) d.write(std::string("tests/") + f, "");
     d.write("Clock.cc", "");
     const BuildFiles b(d.path(), {});
-    EXPECT_EQ(b.find("tests/unit/TagTest.cpp").where, "tests/CMakeLists.txt:1");
+    EXPECT_EQ(b.find("tests/unit/DayTest.cpp").where, "tests/CMakeLists.txt:1");
     EXPECT_EQ(b.find("tests/Clock.cc").where, "tests/CMakeLists.txt:2");
     for (const auto* f : {"Clock.cc", "tests/Plain.cpp", "tests/Told.cpp", "tests/Target.cpp", "tests/Remark.cpp", "tests/deep/unit/Away.cpp"}) EXPECT_EQ(b.find(f).kind, Mention::Kind::Nowhere) << f;
 }
