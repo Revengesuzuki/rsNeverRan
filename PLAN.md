@@ -21,11 +21,12 @@ One build is not enough evidence. In a trial on 17 projects, a plain comparison 
 ## Causes, in the order they are looked at
 
 1. No build file names the source file, or it is commented out.
-2. The target exists but was not built.
-3. The test is in a binary that CTest does not start.
-4. The object was compiled, but the linker left it out.
-5. `#if` or a CMake condition removed it.
-6. It is switched off with `DISABLED_`, a hidden tag or a CTest property.
+2. Only a `CMakeLists.txt` that nothing adds names it.
+3. The target exists but was not built.
+4. The test is in a binary that CTest does not start.
+5. The object was compiled, but the linker left it out.
+6. `#if` or a CMake condition removed it.
+7. It is switched off with `DISABLED_`, a hidden tag or a CTest property.
 
 An uninstantiated `TEST_P` gets no cause of its own, because GoogleTest already fails on it.
 
@@ -49,7 +50,9 @@ Missed tests: 193 cases made on purpose in 15 projects of the second trial, none
 
 ## State and next steps
 
-0.5.1 is out (26 December) and corrects what the trial with precompiled headers found:
+0.6.0 is out (26 December). New since 0.5.1: a test file that is named only in a `CMakeLists.txt` nothing adds is reported with a cause of its own. The sixth trial found a project where 149 tests had never been built for this reason, and 0.5.1 had only listed them.
+
+0.5.1 (26 December) corrects what the trial with precompiled headers found:
 
 - A forgotten test file that includes no framework, because a precompiled header does it for its neighbours, was only counted as "Not checked". It is judged by those neighbours now.
 - Directories that Git ignores are skipped. A package manager had unpacked a large library into one project, and 3,252 of its tests were reported.
@@ -65,12 +68,13 @@ New in 0.5.0 (26 December): the report names the custom target or `POST_BUILD` s
 - A build with `CMAKE_SUPPRESS_REGENERATION` could not be recorded.
 - Visual Studio: a project with C++20 modules keeps its log under another name, so its headers were not seen. As a precaution, `/WHOLEARCHIVE:` before the name of a library is now read too.
 
-The whole suite, 161 tests, passes on Linux with GCC and Clang and on macOS. On Windows with Visual C++ all tests but those of Visual Studio's generator passed for 0.5.0. For 0.5.1 only the new tests and the ones near them ran there: 35 tests, all four generators.
+The whole suite, 162 tests, passes on Linux with GCC and Clang and on macOS. On Windows with Visual C++ all tests but those of Visual Studio's generator passed for 0.5.0. For 0.5.1 and 0.6.0 only the new tests and the ones near them ran there, 35 and 25 of them, with all four generators.
 
 1. Try the Visual Studio generator on other people's projects on a Windows computer. Their names must not go into Actions, and there is no such computer to use yet.
-2. Projects that need what the trial computer does not have (Qt, SDL3, a display, vcpkg) are missing from all trials. Try some.
-3. Bazel, Meson and Xcode are not planned.
-4. From 21 January only audit and bug fixes.
+2. Bazel, Meson and Xcode are not planned.
+3. From 21 January only audit and bug fixes.
+
+Sixth trial, 26 December: 56 projects in a list that was fixed before the first build: 20 with Qt, 12 with SDL3, 16 with vcpkg, 8 whose CI uses a virtual display. They were taken from a code search in the order of a hash of their names, without projects of the trial before no larger than 250 MB and with at least 3 test files. Qt 6.8 came from the Qt archive, SDL 3.4 was built here, and vcpkg fetched packages where it could. 24 were built with their tests: 11 with Qt, 5 with SDL3, 3 with vcpkg, 5 from the last group. 32 were not: missing packages and vcpkg downloads that failed, code for Windows only, compile errors with GCC 14, and two that were too large for 7 GB of memory or the disk. 7,213 tests, 159 reported, all real, no false alarm. 17 finished builds were recorded with and without a display, with the same result. The project of the fifth trial that needs one to list its tests works with `xvfb-run`: 86 of its 92 tests are in the build, 6 are behind `#if`. 10 projects were built again with Makefiles, 5 of them with Clang, without a difference.
 
 Fifth trial, 26 December: 29 projects with precompiled headers, 5,174 tests, one Linux build each with Ninja (CMake 4.5 and GCC 14, five with CMake 3.28 and GCC 13), 12 of them again with Makefiles, 8 of those with Clang. After the corrections above 41 tests are reported, all checked by hand and real. About 70 other projects did not configure or compile here, mostly for a missing library. To see what is missed, a copy of a running test file was put into every test directory under a new name, once as it is and once without its `#include` lines.
 
@@ -91,6 +95,8 @@ Windows without a runner: Wine 9 with the Windows builds of CMake and Ninja and 
 - Vendored directories and git submodules are skipped by name, and so is what `git ls-files --ignored --directory` lists. The report prints what was skipped, ignored directories only if C++ files are in them.
 - The precompiled header of another directory says something about a file only if both are below one directory that is not the root of the repository.
 - A test is matched by file and line first. Two tests with the same name in different files are two tests.
+- A `CMakeLists.txt` is called unused only if there is no doubt: a word with the name of its directory in the arguments of any command that could add it is enough to list it instead. Commands that only name targets, include directories or files do not count.
+- `if(!APPLE)` is never true in CMake, and one project of the sixth trial loses 8 tests that way. They are listed as behind a condition. A check for this one mistake is not worth its own cause.
 - If CTest lists nothing, the CTest check is skipped and the report says so.
 - CMake versions tried with Makefiles: 3.16, 3.20, 3.28 and 4.5.
 - Actions run by hand and on pull requests only. A run by hand takes one system, because macOS and Windows minutes cost more.
