@@ -18,13 +18,16 @@ struct Mention {
     std::string line;       // commented-out files: the line itself, it often says why. NotAdded: what is missing
 };
 
+// The last part of every directory that a CMake file adds, with * for variables.
+std::vector<std::string> directoriesAddedBy(const std::string& cmakeText);
+
 class BuildFiles {
 public:
     // cmakeRead: the CMake files that recorded builds went through. A glob in one of
     // those has had its chance; a glob in any other file may still pick the source up.
     // targets: the CMake targets of those builds. A target called foo_test that exists
     // and did not compile foo_test.cpp is no sign that anything else will.
-    BuildFiles(const fs::path& root, const std::vector<std::string>& skippedDirs, std::set<std::string> cmakeRead = {}, std::set<std::string> targets = {});
+    BuildFiles(const fs::path& root, const std::vector<std::string>& skippedDirs, const std::set<std::string>& cmakeRead = {}, std::set<std::string> targets = {}, const std::set<std::string>& addedOutside = {});
     // The strongest mention: live CMake code, then another build system, then a comment.
     Mention find(const std::string& sourceFile) const;
 
@@ -52,7 +55,7 @@ private:
     struct Loop {  // add_subdirectory(${name})
         std::string from;     // the directory it is called in, "" for the root
         std::string pattern;  // the last part of its argument, with * for variables
-        std::string where;
+        std::string where;    // empty: in a file outside the source
     };
     std::string notAdded(const std::string& cmakeFile) const;  // why nothing reaches it, or ""
     bool reached(const std::string& cmakeFile, std::set<std::string>& seen) const;
@@ -65,6 +68,7 @@ private:
     std::vector<Made> made_;
     std::vector<Loop> loops_;
     std::map<std::string, std::vector<DirToken>> dirs_;  // words in CMake files that may name a directory, by their last part
+    std::set<std::string> lists_;     // every CMake file
     std::set<std::string> projects_;  // CMake files that call project()
     std::set<std::string> cmakeRead_, targets_;
     std::set<std::string> ownCommands_;  // functions and macros the project defines

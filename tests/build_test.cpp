@@ -359,6 +359,21 @@ TEST_P(Project, GlobbedProjectsAreCheckedToo) {
     EXPECT_EQ(record(), 2) << "a new file matches the glob";
 }
 
+TEST_P(Project, AMacroOfAnInstalledModuleMayAddTheTests) {
+    dir.write("house/House.cmake", "macro(house_layout)\n  add_subdirectory(src)\n  if(HOUSE_TESTS)\n    add_subdirectory(test)\n  endif()\nendmacro()\n");
+    cmakeLists("list(APPEND CMAKE_MODULE_PATH \"${CMAKE_SOURCE_DIR}/../house\")\ninclude(House)\nhouse_layout()\n", "GTest REQUIRED");
+    write("src/CMakeLists.txt", "add_executable(a a_test.cpp)\ntarget_link_libraries(a GTest::gtest_main)\nadd_test(NAME a COMMAND a)\n");
+    write("src/a_test.cpp", gtest("TEST(A, Runs) {}\n"));
+    write("test/CMakeLists.txt", "add_executable(b b_test.cpp)\n");
+    write("test/b_test.cpp", gtest("TEST(B, NeedsAnOption) {}\n"));
+    write("old/CMakeLists.txt", "add_executable(c c_test.cpp)\n");
+    write("old/c_test.cpp", gtest("TEST(C, Forgotten) {}\n"));
+    ASSERT_TRUE(configure() && make());
+    ASSERT_EQ(record(), 0);
+    EXPECT_EQ(report(), 1) << text;
+    EXPECT_EQ(causes, (std::map<std::string, std::string>{{"B.NeedsAnOption", "condition-false"}, {"C.Forgotten", "directory-not-added"}})) << text;
+}
+
 TEST_P(Project, BinaryThatCannotListIsNotAPass) {
     cmakeLists("add_executable(t t.cpp)\ntarget_link_libraries(t GTest::gtest)\nadd_test(NAME t COMMAND t)\n");
     write("t.cpp", gtest("TEST(A, B) {}\nint main() { return 3; }\n"));

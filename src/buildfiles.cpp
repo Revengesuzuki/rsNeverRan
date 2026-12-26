@@ -12,13 +12,26 @@
 namespace rsnr {
 namespace {
 
-bool cmakeFile(const std::string& n) { return n == "CMakeLists.txt" || endsWith(n, ".cmake"); }
+std::string lower(std::string s) {
+    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return s;
+}
+
+// macOS and Windows find CmakeLists.txt too. The path as CMake itself writes it.
+std::string cmakeSpelling(const std::string& path) {
+    static const std::string name = "CMakeLists.txt";
+    const std::size_t at = path.rfind('/') + 1;
+    return path.size() - at == name.size() && lower(path.substr(at)) == lower(name) ? path.substr(0, at) + name : path;
+}
+
+bool cmakeFile(const std::string& n) { return cmakeSpelling(n) == "CMakeLists.txt" || endsWith(n, ".cmake"); }
 
 bool otherBuildFile(const std::string& n) {
-    static const std::set<std::string> names{"BUILD", "BUILD.bazel", "BUCK", "TARGETS", "Makefile", "GNUmakefile", "makefile", "Makefile.am",
-                                             "meson.build", "SConscript", "SConstruct", "Android.bp", "wscript"};
+    static const std::set<std::string> names{"BUILD", "BUILD.bazel", "BUCK", "TARGETS", "Makefile", "GNUmakefile", "makefile", "meson.build",
+                                             "xmake.lua", "SConscript", "SConstruct", "Android.bp", "wscript"};
     if (names.count(n)) return true;
-    for (auto e : {".bzl", ".mk", ".gn", ".gni", ".gyp", ".gypi", ".vcxproj"}) if (endsWith(n, e)) return true;
+    if (startsWith(n, "Makefile.") || (startsWith(n, "premake") && endsWith(n, ".lua")) || startsWith(lower(n), "jamfile") || startsWith(lower(n), "jamroot")) return true;
+    for (auto e : {".bzl", ".mk", ".gn", ".gni", ".gyp", ".gypi", ".vcxproj", ".pbxproj", ".jam", ".qbs"}) if (endsWith(n, e)) return true;
     return false;
 }
 
@@ -112,12 +125,81 @@ bool feedsOnlyTools(const std::vector<std::string>& code, const std::string& var
     return tool;
 }
 
+// The words between the parentheses, from line n on.
+std::vector<std::string> arguments(std::string text, const std::vector<std::string>& code, std::size_t n) {
+    while (text.find(')') == text.npos && ++n < code.size()) text += " " + code[n];
+    text.resize(std::min(text.size(), text.find(')')));
+    std::vector<std::string> words;
+    std::string word;
+    for (char c : text + " ") {
+        if (std::isspace(static_cast<unsigned char>(c)) || c == '"') { if (!word.empty()) words.push_back(word); word.clear(); }
+        else word += c;
+    }
+    return words;
+}
+
+struct Added {
+    std::string pattern;  // the last part of the directory, with * for variables
+    std::size_t line = 0;
+    bool inBody = false;  // of a function or macro
+};
+
+// add_subdirectory(a/b), subdirs(a ${more}) and include(${dir}/CMakeLists.txt)
+std::vector<Added> addedDirectories(const std::vector<std::string>& code) {
+    static const std::regex add(R"(\b(add_subdirectory|subdirs|include)\s*\()", std::regex::icase), variable(R"(\$\{[^}]*\})");
+    static const std::regex named(R"(^\$\{([A-Za-z0-9_]*(SOURCE_DIR|ROOT|PATH))\}$)");  // most likely another project
+    static const std::regex each(R"(\bforeach\s*\(\s*(\w+))", std::regex::icase), body(R"(^\s*(end)?(function|macro)\s*\()", std::regex::icase);
+    std::vector<Added> v;
+    std::set<std::string> loopVariables;
+    bool inBody = false;
+    for (std::size_t n = 0; n < code.size(); ++n) {
+        std::smatch m;
+        if (std::regex_search(code[n], m, body)) inBody = !m[1].matched;
+        if (std::regex_search(code[n], m, each)) loopVariables.insert(m[1]);
+        if (!std::regex_search(code[n], m, add)) continue;
+        const char first = static_cast<char>(std::tolower(static_cast<unsigned char>(m[1].str()[0])));
+        auto words = arguments(m.suffix(), code, n);
+        if (first != 's') words.resize(std::min<std::size_t>(words.size(), 1));
+        for (auto& w : words) {
+            if (first == 'i') {
+                w = cmakeSpelling(w);
+                if (!endsWith(w, "/CMakeLists.txt")) continue;
+                w.erase(w.rfind('/'));
+            }
+            if (std::smatch one; std::regex_match(w, one, named) && !loopVariables.count(one[1])) continue;
+            std::string p = std::regex_replace(w, variable, "*");
+            while (endsWith(p, "/")) p.pop_back();
+            v.push_back({p.substr(p.rfind('/') + 1), n + 1, inBody});
+        }
+    }
+    return v;
+}
+
+// Where the comment of a line starts, or npos.
+std::size_t commentStart(const std::string& line) {
+    bool quoted = false;
+    for (std::size_t i = 0; i < line.size(); ++i) {
+        if (line[i] == '"' && (i == 0 || line[i - 1] != '\\')) quoted = !quoted;
+        if (line[i] == '#' && !quoted) return i;
+    }
+    return line.npos;
+}
+
 bool tokenChar(char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '-' || c == '.' || c == '+' || c == '/'; }
 
 }  // namespace
 
-BuildFiles::BuildFiles(const fs::path& root, const std::vector<std::string>& skippedDirs, std::set<std::string> cmakeRead, std::set<std::string> targets)
-    : root_(root), cmakeRead_(std::move(cmakeRead)), targets_(std::move(targets)) {
+std::vector<std::string> directoriesAddedBy(const std::string& cmakeText) {
+    std::vector<std::string> code = splitLines(cmakeText), v;
+    for (auto& line : code) line.resize(std::min(line.size(), commentStart(line)));
+    for (const auto& a : addedDirectories(code)) if (!a.pattern.empty()) v.push_back(a.pattern);
+    return v;
+}
+
+BuildFiles::BuildFiles(const fs::path& root, const std::vector<std::string>& skippedDirs, const std::set<std::string>& cmakeRead, std::set<std::string> targets, const std::set<std::string>& addedOutside)
+    : root_(root), targets_(std::move(targets)) {
+    for (const auto& f : cmakeRead) cmakeRead_.insert(cmakeSpelling(f));
+    for (const auto& p : addedOutside) loops_.push_back({"", p, ""});
     const std::set<std::string> skip(skippedDirs.begin(), skippedDirs.end());
     for (auto it = fs::recursive_directory_iterator(root, fs::directory_options::skip_permission_denied); it != fs::recursive_directory_iterator(); ++it) {
         const auto rel = it->path().lexically_relative(root).generic_string();
@@ -146,16 +228,10 @@ void BuildFiles::read(const std::string& rel, const std::string& text, bool cmak
     CallTracker calls;
     for (const auto& line : splitLines(text)) {
         ++number;
-        std::size_t comment = line.npos;
-        bool quoted = false;
-        for (std::size_t i = 0; hash && i < line.size(); ++i) {
-            if (line[i] == '"' && (i == 0 || line[i - 1] != '\\')) quoted = !quoted;
-            if (line[i] == '#' && !quoted) { comment = i; break; }
-        }
+        const std::size_t comment = hash ? commentStart(line) : line.npos;
         if (cmake) {
             std::string t = trim(std::string_view(line).substr(0, comment));
-            auto word = t.substr(0, t.find_first_of(" ("));
-            std::transform(word.begin(), word.end(), word.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            const auto word = lower(t.substr(0, t.find_first_of(" (")));
             if (word == "if") conditions.push_back(t);
             else if (word == "elseif" && !conditions.empty()) conditions.back() = t;
             else if (word == "else" && !conditions.empty()) conditions.back() = "else of " + conditions.back();
@@ -173,13 +249,9 @@ void BuildFiles::read(const std::string& rel, const std::string& text, bool cmak
             const std::string path = line.substr(i, e - i);
             std::string tok = path;
             tok.erase(0, tok.rfind('/') + 1);
-            if (i < command.size() && (command[i] == "function" || command[i] == "macro")) {
-                std::string name = tok;
-                std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-                ownCommands_.insert(name);
-            }
+            if (i < command.size() && (command[i] == "function" || command[i] == "macro")) ownCommands_.insert(lower(tok));
             if (cmake) {  // "a/tests/" and "tests/CMakeLists.txt" name tests
-                std::string dir = path;
+                std::string dir = cmakeSpelling(path);
                 if (endsWith(dir, "/CMakeLists.txt")) dir.erase(dir.rfind('/'));
                 while (endsWith(dir, "/")) dir.pop_back();
                 dir.erase(0, dir.rfind('/') + 1);
@@ -191,6 +263,7 @@ void BuildFiles::read(const std::string& rel, const std::string& text, bool cmak
         }
     }
     if (!cmake) return;
+    lists_.insert(cmakeSpelling(rel));
     readGlobs(rel, code, at);
     static const std::regex made(R"(([A-Za-z0-9_.+-]*)\$\{[A-Za-z0-9_]+\}([A-Za-z0-9_.+-]*\.(c|cc|cpp|cxx|c\+\+|C|cu|mm))(?![A-Za-z0-9_.]))");
     for (std::size_t n = 0; n < code.size(); ++n)
@@ -211,19 +284,11 @@ void BuildFiles::readGlobs(const std::string& rel, const std::vector<std::string
         static const std::regex sources(R"([^/]*\.(c|cc|cpp|cxx|c\+\+|C|h|hpp|cu|mm|c\*|\[[^\]]*\][a-z+]*)$)");
         if (placed || std::regex_search(p, sources)) globs_.push_back({p, recursive, rel + ":" + std::to_string(n + 1), conditions[n], command});
     };
-    // add_subdirectory(${dir}) in a loop can add any directory below.
-    static const std::regex add_(R"(\badd_subdirectory\s*\(\s*"?([^\s")]*\$\{[^\s")]*))", std::regex::icase), var_(R"(\$\{[^}]*\})"), named(R"(^\$\{[A-Za-z0-9_]*(SOURCE_DIR|ROOT|PATH)\}$)");
     static const std::regex project(R"(^\s*project\s*\()", std::regex::icase);
-    for (std::size_t n = 0; n < code.size(); ++n) {
-        if (std::regex_search(code[n], project)) projects_.insert(rel);
-        std::smatch m;
-        if (!std::regex_search(code[n], m, add_) || std::regex_match(m[1].str(), named)) continue;
-        std::string p = std::regex_replace(m[1].str(), var_, "*");
-        while (endsWith(p, "/")) p.pop_back();
-        p.erase(0, p.rfind('/') + 1);
-        // In a function of an included file it is called from somewhere else.
-        if (p.find('*') != p.npos) loops_.push_back({endsWith(rel, ".cmake") ? "" : dir, p, rel + ":" + std::to_string(n + 1)});
-    }
+    if (std::any_of(code.begin(), code.end(), [](const std::string& l) { return std::regex_search(l, project); })) projects_.insert(cmakeSpelling(rel));
+    // add_subdirectory(${dir}) in a loop can add any directory below. An included file or a function is used from somewhere else.
+    for (const auto& a : addedDirectories(code))
+        if (a.pattern.find('*') != a.pattern.npos) loops_.push_back({endsWith(rel, ".cmake") || a.inBody ? "" : dir, a.pattern, rel + ":" + std::to_string(a.line)});
     // my_tests(name SOURCES "net/*.cpp"), where my_tests() hands its arguments to file(GLOB).
     CallTracker tracker;
     for (std::size_t n = 0; n < code.size(); ++n) {
@@ -238,15 +303,7 @@ void BuildFiles::readGlobs(const std::string& rel, const std::vector<std::string
         std::smatch m;
         if (!std::regex_search(code[n], m, start)) continue;
         const bool aux = !m[1].str().empty() && std::tolower(static_cast<unsigned char>(m[1].str()[0])) == 'a';
-        std::string args = m[3];
-        for (std::size_t k = n + 1; args.find(')') == args.npos && k < code.size(); ++k) args += " " + code[k];
-        args.resize(std::min(args.size(), args.find(')')));
-        std::string word;
-        std::vector<std::string> words;
-        for (char c : args + " ") {
-            if (std::isspace(static_cast<unsigned char>(c)) || c == '"') { if (!word.empty()) words.push_back(word); word.clear(); }
-            else word += c;
-        }
+        const auto words = arguments(m[3], code, n);
         if (!aux && !words.empty() && feedsOnlyTools(code, words[0])) continue;
         for (std::size_t w = 0; w < words.size(); ++w) {
             if (aux ? w != 0 : w == 0) continue;  // the output variable
@@ -270,22 +327,31 @@ bool BuildFiles::aboutAnother(const Token& t, const std::string& sourceFile, boo
 }
 
 // Is there a way from a recorded build, or from a project of its own, to this CMake file? In doubt, yes.
-bool BuildFiles::reached(const std::string& file, std::set<std::string>& seen) const {
-    if (file == "CMakeLists.txt" || !endsWith(file, "/CMakeLists.txt") || cmakeRead_.count(file) || projects_.count(file)) return true;
+bool BuildFiles::reached(const std::string& path, std::set<std::string>& seen) const {
+    const std::string file = cmakeSpelling(path);
+    // With none above it, CMake can only have been started there.
+    auto first = [&] {
+        for (auto dir = fs::path(file).parent_path(); !dir.empty();) {
+            dir = dir.parent_path();
+            if (lists_.count((dir / "CMakeLists.txt").generic_string())) return false;
+        }
+        return true;
+    };
+    if (!endsWith(file, "CMakeLists.txt") || first() || cmakeRead_.count(file) || projects_.count(file)) return true;
     if (!seen.insert(file).second) return false;
     const std::string dir = file.substr(0, file.rfind('/')), name = dir.substr(dir.rfind('/') + 1);
     static const std::set<std::string> others{"include_directories", "link_directories", "file", "source_group", "configure_file"};
     auto counts = [&](const DirToken& t) {
         if (!t.commented.empty()) return false;
         const std::string from = t.where.substr(0, t.where.rfind(':'));
-        if (from == file || others.count(t.command) || (namesOnlyTargets(t.command) && !ownCommands_.count(t.command))) return false;
+        if (cmakeSpelling(from) == file || others.count(t.command) || (namesOnlyTargets(t.command) && !ownCommands_.count(t.command))) return false;
         return reached(from, seen);
     };
     if (const auto it = dirs_.find(name); it != dirs_.end())
         if (std::any_of(it->second.begin(), it->second.end(), counts)) return true;
     for (const auto& l : loops_) {
-        const std::string from = l.where.substr(0, l.where.rfind(':'));
-        if (from != file && startsWith(dir + "/", l.from) && wildcardMatch(l.pattern, name) && reached(from, seen)) return true;
+        const std::string from = l.where.substr(0, l.where.rfind(':'));  // empty: outside the source
+        if (cmakeSpelling(from) != file && startsWith(dir + "/", l.from) && wildcardMatch(l.pattern, name) && (from.empty() || reached(from, seen))) return true;
     }
     return false;
 }
@@ -297,7 +363,7 @@ std::string BuildFiles::notAdded(const std::string& file) const {
     std::string why = "no CMake file adds the directory " + dir;
     if (const auto it = dirs_.find(name); it != dirs_.end())
         for (const auto& t : it->second)
-            if (t.commented.find("add_subdirectory") != std::string::npos) return why + ", and " + t.where + " has it commented out";
+            if (lower(t.commented).find("add_subdirectory") != std::string::npos) return why + ", and " + t.where + " has it commented out";
     return why;
 }
 
@@ -340,7 +406,7 @@ Mention BuildFiles::find(const std::string& sourceFile) const {
             if (const Token& t = tokens_[i]; t.cmake && !t.commented && (lists.count(t.command) || ownCommands_.count(t.command)) && consider({Mention::Kind::Conditional, t.where, t.condition, ""})) return best;
     }
     for (const auto& g : globs_) {
-        if (cmakeRead_.count(g.where.substr(0, g.where.rfind(':'))) && g.condition.empty()) continue;
+        if (cmakeRead_.count(cmakeSpelling(g.where.substr(0, g.where.rfind(':')))) && g.condition.empty()) continue;
         if (!g.command.empty() && !ownCommands_.count(g.command)) continue;
         // * must not cross a directory, except in GLOB_RECURSE.
         const bool sameDepth = std::count(g.pattern.begin(), g.pattern.end(), '/') == std::count(sourceFile.begin(), sourceFile.end(), '/');

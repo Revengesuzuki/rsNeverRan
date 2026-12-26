@@ -91,6 +91,20 @@ TEST_F(Merge, RefusesFilesThatAreNotRecords) {
     EXPECT_THROW(report({dir.path() / "none.json"}), CannotCheck);
 }
 
+// A module on the build machine may have a macro that adds "test" in every project.
+TEST_F(Merge, AModuleOutsideTheSourceMayAddADirectory) {
+    dir.write("CMakeLists.txt", "find_package(House)\nhouse_layout()\n");
+    dir.write("test/CMakeLists.txt", "add_executable(x ../t.cpp)\n");
+    auto rec = record("linux", State::NotCompiled);
+    EXPECT_EQ(report({rec}).entries.at(0).cause, Cause::NotAdded);
+    auto j = Json::parse(readFile(rec));
+    auto adds = Json::array();
+    adds.push("te*");
+    j.set("adds", std::move(adds));
+    dir.write("linux.json", j.dump());
+    EXPECT_EQ(report({rec}).entries.at(0).cause, Cause::ConditionFalse);
+}
+
 TEST_F(Merge, AllowFileNeedsReasonsAndReportsStaleLines) {
     const auto rec = record("linux", State::NotCompiled);
     dir.write("allow", "# comment\nt.cpp A.*  # runs by hand\ngone.cpp  # old\n");
@@ -185,6 +199,64 @@ TEST(BuildFiles, ADirectoryThatNoCMakeFileAddsBuildsNothing) {
 
     d.write("all.cmake", "file(GLOB DIRS *)\nforeach(dir ${DIRS})\n  add_subdirectory(${dir})\nendforeach()\n");
     EXPECT_EQ(BuildFiles(d.path(), {}, {"CMakeLists.txt"}).find("tests/lost_test.cpp").kind, Mention::Kind::Conditional) << "a loop may add it";
+}
+
+TEST(BuildFiles, SeesEveryWayALoopAddsDirectories) {
+    // The CMake file that looks for the directories, and its text.
+    const std::vector<std::pair<std::string, std::string>> ways{
+        {"CMakeLists.txt", "file(GLOB D tests/*)\nsubdirs(src ${D})\n"},
+        {"CMakeLists.txt", "foreach(d ${D})\n  include(tests/${d}/CMakeLists.txt)\nendforeach()\n"},
+        {"CMakeLists.txt", "foreach(d ${D})\n  add_subdirectory(\n    tests/${d}\n  )\nendforeach()\n"},
+        {"CMakeLists.txt", "foreach(PATH ${D})\n  add_subdirectory(${PATH})\nendforeach()\n"},
+        {"lib/CMakeLists.txt", "macro(add_all)\n  foreach(d ${ARGN})\n    add_subdirectory(${d})\n  endforeach()\nendmacro()\n"},
+    };
+    for (const auto& [file, text] : ways) {
+        TempDir d;
+        d.write("CMakeLists.txt", "add_subdirectory(lib)\n");
+        d.write(file, text);
+        d.write("tests/db/CMakeLists.txt", "add_executable(t db_test.cpp)\n");
+        EXPECT_EQ(BuildFiles(d.path(), {}, {"CMakeLists.txt"}).find("tests/db/db_test.cpp").kind, Mention::Kind::Conditional) << text;
+    }
+    TempDir d;
+    d.write("CMakeLists.txt", "add_subdirectory(lib)\nadd_subdirectory(${GTEST_ROOT})\n");
+    d.write("lib/CMakeLists.txt", "foreach(d ${D})\n  add_subdirectory(${d})\nendforeach()\n");
+    d.write("tests/db/CMakeLists.txt", "add_executable(t db_test.cpp)\n");
+    EXPECT_EQ(BuildFiles(d.path(), {}, {"CMakeLists.txt"}).find("tests/db/db_test.cpp").kind, Mention::Kind::NotAdded);
+}
+
+// macOS and Windows open CmakeLists.txt when CMake asks for CMakeLists.txt.
+TEST(BuildFiles, TheNameOfACMakeFileMayBeInAnotherCase) {
+    TempDir d;
+    d.write("CmakeLists.txt", "add_executable(a a_test.cpp)\nadd_subdirectory(tests)\n");
+    d.write("tests/CMakeLists.txt", "add_executable(t db_test.cpp)\n");
+    d.write("old/CMakelists.txt", "add_executable(o old_test.cpp)\nfile(GLOB G *.cc)\n");
+    const BuildFiles b(d.path(), {}, {"CMakeLists.txt", "tests/CMakeLists.txt"});
+    EXPECT_EQ(b.find("a_test.cpp").where, "CmakeLists.txt:1");
+    EXPECT_EQ(b.find("a_test.cpp").kind, Mention::Kind::Conditional);
+    EXPECT_EQ(b.find("tests/db_test.cpp").kind, Mention::Kind::Conditional);
+    EXPECT_EQ(b.find("old/old_test.cpp").kind, Mention::Kind::NotAdded);
+    EXPECT_EQ(BuildFiles(d.path(), {}, {"CMakeLists.txt", "old/CMakeLists.txt"}).find("old/new.cc").kind, Mention::Kind::Nowhere) << "this glob had its chance";
+}
+
+// CMake can only be started there. Without project() it warns and goes on.
+TEST(BuildFiles, ACMakeListsWithNoneAboveItIsAProject) {
+    TempDir d;
+    d.write("lib/CMakeLists.txt", "project(lib)\n# ADD_SUBDIRECTORY(old)\n");
+    d.write("lib/old/CMakeLists.txt", "add_executable(o old_test.cpp)\n");
+    d.write("checks/unit/CMakeLists.txt", "add_executable(t db_test.cpp)\nadd_subdirectory(net)\n");
+    d.write("checks/unit/net/CMakeLists.txt", "add_executable(n net_test.cpp)\n");
+    const BuildFiles b(d.path(), {}, {"lib/CMakeLists.txt"});
+    EXPECT_EQ(b.find("checks/unit/db_test.cpp").kind, Mention::Kind::Conditional);
+    EXPECT_EQ(b.find("checks/unit/net/net_test.cpp").kind, Mention::Kind::Conditional);
+    EXPECT_EQ(b.find("lib/old/old_test.cpp").line, "no CMake file adds the directory lib/old, and lib/CMakeLists.txt:2 has it commented out");
+}
+
+TEST(BuildFiles, KnowsMoreBuildSystemsThanItReads) {
+    for (const auto* f : {"test/Jamfile.v2", "test/jamfile", "test/build.jam", "xmake.lua", "premake5.lua", "src/Makefile.test.include", "a.xcodeproj/project.pbxproj"}) {
+        TempDir d;
+        d.write(f, "run test_bessel.cpp ;\n");
+        EXPECT_EQ(BuildFiles(d.path(), {}).find("test/test_bessel.cpp").kind, Mention::Kind::OtherBuildSystem) << f;
+    }
 }
 
 TEST(BuildFiles, NoticesCommentedOutFiles) {
