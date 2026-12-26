@@ -287,6 +287,30 @@ TEST_P(Project, ExternalProjectsThatAlwaysUpdateAreNoUnfinishedBuild) {
     EXPECT_EQ(record(), 2) << "source changed after the build";
 }
 
+TEST_P(Project, AHeaderCheckedInEveryBuildIsNoUnfinishedBuild) {
+    // The usual way to get the version from Git into a program.
+    cmakeLists("add_custom_target(version BYPRODUCTS ${CMAKE_BINARY_DIR}/version.h COMMAND ${CMAKE_COMMAND} -P ${CMAKE_SOURCE_DIR}/version.cmake)\n"
+               "add_custom_command(OUTPUT made.cpp COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_SOURCE_DIR}/made.in made.cpp DEPENDS made.in)\n"
+               "add_executable(t t.cpp made.cpp)\nadd_dependencies(t version)\ntarget_include_directories(t PRIVATE ${CMAKE_BINARY_DIR})\n"
+               "target_link_libraries(t GTest::gtest_main)\nadd_test(NAME t COMMAND t)\n");
+    write("version.cmake", "file(WRITE version.tmp \"#define VERSION 1\\n\")\nfile(COPY_FILE version.tmp version.h ONLY_IF_DIFFERENT)\n");
+    write("made.in", "int made() { return 1; }\n");
+    write("t.cpp", gtest("#include \"version.h\"\nTEST(A, B) {}\n"));
+    ASSERT_TRUE(configure());
+    EXPECT_EQ(record(), 2) << "nothing built";
+    ASSERT_TRUE(make());
+    ASSERT_TRUE(make()) << "the first build learns that the object reads the header";
+    EXPECT_EQ(record(), 0);
+    EXPECT_EQ(report(), 0) << text;
+    if (startsWith(GetParam(), "Ninja")) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        write("made.in", "int made() { return 2; }\n");
+        EXPECT_EQ(record(), 2) << "a custom command has to run";
+    }
+    write("t.cpp", gtest("#include \"version.h\"\nTEST(A, B) {}\nTEST(A, New) {}\n"));
+    EXPECT_EQ(record(), 2) << "source changed after the build";
+}
+
 TEST_P(Project, TestTargetOutsideAllMustBeBuilt) {
     for (const std::string how : {"add_test(NAME u COMMAND u)", "gtest_discover_tests(u)"}) {
         cmakeLists("add_executable(u EXCLUDE_FROM_ALL u.cpp)\ntarget_link_libraries(u GTest::gtest_main)\n" + how + "\n");
