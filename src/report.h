@@ -9,7 +9,7 @@ namespace rsnr {
 
 // Why a test is in no recorded build.
 enum class Cause {
-    NoBuildFile, CommentedOut, NotBuilt, NotInCTest, NotLinked,  // findings
+    NoBuildFile, CommentedOut, NotAdded, NotBuilt, NotInCTest, NotLinked,  // findings
     ConditionFalse, OtherBuildSystem, CompiledOut, Off,          // listed, fail only with --strict (Off never)
     Unclear,                                                     // could not be checked
 };

@@ -12,9 +12,10 @@ namespace rsnr {
 namespace {
 
 struct CauseText { Cause cause; const char* id; const char* title; };
-constexpr std::array<CauseText, 10> kCauses{{
+constexpr std::array<CauseText, 11> kCauses{{
     {Cause::NoBuildFile, "no-build-file", "File is named in no build file"},
     {Cause::CommentedOut, "commented-out", "File is commented out in the build files"},
+    {Cause::NotAdded, "directory-not-added", "File is named in a CMakeLists.txt that is never used"},
     {Cause::NotBuilt, "target-not-built", "Target exists but was never built"},
     {Cause::NotInCTest, "not-in-ctest", "Built, but CTest does not start it"},
     {Cause::NotLinked, "not-linked", "Compiled, but missing from the test binary"},
@@ -246,6 +247,7 @@ Report makeReport(const ReportOptions& options) {
                         e.why = "no CMake, Bazel, Make, Meson or GN file names it";
                         break;
                     case Mention::Kind::Commented: e.cause = Cause::CommentedOut; e.why += "  " + m.line; break;
+                    case Mention::Kind::NotAdded: e.cause = Cause::NotAdded; e.why += ", but " + m.line; break;
                     case Mention::Kind::OtherBuildSystem: e.cause = Cause::OtherBuildSystem; break;
                     case Mention::Kind::Conditional:
                         e.cause = Cause::ConditionFalse;

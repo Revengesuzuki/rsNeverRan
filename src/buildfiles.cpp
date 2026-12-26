@@ -178,6 +178,13 @@ void BuildFiles::read(const std::string& rel, const std::string& text, bool cmak
                 std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
                 ownCommands_.insert(name);
             }
+            if (cmake) {  // "a/tests/" and "tests/CMakeLists.txt" name tests
+                std::string dir = path;
+                if (endsWith(dir, "/CMakeLists.txt")) dir.erase(dir.rfind('/'));
+                while (endsWith(dir, "/")) dir.pop_back();
+                dir.erase(0, dir.rfind('/') + 1);
+                if (!dir.empty()) dirs_[dir].push_back({rel + ":" + std::to_string(number), i < command.size() ? command[i] : "", i > comment ? line : ""});
+            }
             if (tok.size() >= (cmake && i < comment ? 1u : 4u) && !(list && plainList(rel) && !aloneOnLine(line, i, e)))
                 tokens_.push_back({tok, path, rel + ":" + std::to_string(number), conditions.empty() ? "" : conditions.back(), i > comment ? trim(line) : "", i > comment, cmake, list, i < command.size() ? command[i] : ""});
             i = e;
@@ -204,6 +211,19 @@ void BuildFiles::readGlobs(const std::string& rel, const std::vector<std::string
         static const std::regex sources(R"([^/]*\.(c|cc|cpp|cxx|c\+\+|C|h|hpp|cu|mm|c\*|\[[^\]]*\][a-z+]*)$)");
         if (placed || std::regex_search(p, sources)) globs_.push_back({p, recursive, rel + ":" + std::to_string(n + 1), conditions[n], command});
     };
+    // add_subdirectory(${dir}) in a loop can add any directory below.
+    static const std::regex add_(R"(\badd_subdirectory\s*\(\s*"?([^\s")]*\$\{[^\s")]*))", std::regex::icase), var_(R"(\$\{[^}]*\})"), named(R"(^\$\{[A-Za-z0-9_]*(SOURCE_DIR|ROOT|PATH)\}$)");
+    static const std::regex project(R"(^\s*project\s*\()", std::regex::icase);
+    for (std::size_t n = 0; n < code.size(); ++n) {
+        if (std::regex_search(code[n], project)) projects_.insert(rel);
+        std::smatch m;
+        if (!std::regex_search(code[n], m, add_) || std::regex_match(m[1].str(), named)) continue;
+        std::string p = std::regex_replace(m[1].str(), var_, "*");
+        while (endsWith(p, "/")) p.pop_back();
+        p.erase(0, p.rfind('/') + 1);
+        // In a function of an included file it is called from somewhere else.
+        if (p.find('*') != p.npos) loops_.push_back({endsWith(rel, ".cmake") ? "" : dir, p, rel + ":" + std::to_string(n + 1)});
+    }
     // my_tests(name SOURCES "net/*.cpp"), where my_tests() hands its arguments to file(GLOB).
     CallTracker tracker;
     for (std::size_t n = 0; n < code.size(); ++n) {
@@ -249,6 +269,38 @@ bool BuildFiles::aboutAnother(const Token& t, const std::string& sourceFile, boo
     return meant != sourceFile && fs::is_regular_file(root_ / meant, ec);
 }
 
+// Is there a way from a recorded build, or from a project of its own, to this CMake file? In doubt, yes.
+bool BuildFiles::reached(const std::string& file, std::set<std::string>& seen) const {
+    if (file == "CMakeLists.txt" || !endsWith(file, "/CMakeLists.txt") || cmakeRead_.count(file) || projects_.count(file)) return true;
+    if (!seen.insert(file).second) return false;
+    const std::string dir = file.substr(0, file.rfind('/')), name = dir.substr(dir.rfind('/') + 1);
+    static const std::set<std::string> others{"include_directories", "link_directories", "file", "source_group", "configure_file"};
+    auto counts = [&](const DirToken& t) {
+        if (!t.commented.empty()) return false;
+        const std::string from = t.where.substr(0, t.where.rfind(':'));
+        if (from == file || others.count(t.command) || (namesOnlyTargets(t.command) && !ownCommands_.count(t.command))) return false;
+        return reached(from, seen);
+    };
+    if (const auto it = dirs_.find(name); it != dirs_.end())
+        if (std::any_of(it->second.begin(), it->second.end(), counts)) return true;
+    for (const auto& l : loops_) {
+        const std::string from = l.where.substr(0, l.where.rfind(':'));
+        if (from != file && startsWith(dir + "/", l.from) && wildcardMatch(l.pattern, name) && reached(from, seen)) return true;
+    }
+    return false;
+}
+
+std::string BuildFiles::notAdded(const std::string& file) const {
+    std::set<std::string> seen;
+    if (reached(file, seen)) return "";
+    const std::string dir = file.substr(0, file.rfind('/')), name = dir.substr(dir.rfind('/') + 1);
+    std::string why = "no CMake file adds the directory " + dir;
+    if (const auto it = dirs_.find(name); it != dirs_.end())
+        for (const auto& t : it->second)
+            if (t.commented.find("add_subdirectory") != std::string::npos) return why + ", and " + t.where + " has it commented out";
+    return why;
+}
+
 Mention BuildFiles::find(const std::string& sourceFile) const {
     const std::string base = sourceFile.substr(sourceFile.rfind('/') + 1);
     const std::string stem = base.substr(0, base.rfind('.'));
@@ -258,6 +310,12 @@ Mention BuildFiles::find(const std::string& sourceFile) const {
     for (const auto& text : {base, useStem ? stem : base}) if (const auto it = byText_.find(text); it != byText_.end()) named.insert(named.end(), it->second.begin(), it->second.end());
     std::sort(named.begin(), named.end());
     Mention best;
+    auto consider = [&](Mention m) {
+        if (m.kind == Mention::Kind::Conditional)
+            if (std::string why = notAdded(m.where.substr(0, m.where.rfind(':'))); !why.empty()) m = {Mention::Kind::NotAdded, m.where, "", why};
+        if (m.kind > best.kind) best = m;
+        return best.kind == Mention::Kind::Conditional;
+    };
     for (const std::size_t i : named) {
         const Token& t = tokens_[i];
         const bool full = t.text == base;
@@ -267,7 +325,7 @@ Mention BuildFiles::find(const std::string& sourceFile) const {
         if (t.commented && !full && stem.find('_') == stem.npos) continue;
         if (!full && t.cmake && !t.commented && (targets_.count(stem) || (namesOnlyTargets(t.command) && !ownCommands_.count(t.command)))) continue;
         const auto kind = t.commented ? Mention::Kind::Commented : t.cmake ? Mention::Kind::Conditional : Mention::Kind::OtherBuildSystem;
-        if (kind > best.kind && !aboutAnother(t, sourceFile, full)) best = {kind, t.where, t.condition, t.line};
+        if (kind > best.kind && !aboutAnother(t, sourceFile, full)) consider({kind, t.where, t.condition, t.line});
     }
     if (best.kind == Mention::Kind::Conditional) return best;
     // "${name}_test.cpp" together with a list that has "db" in it means db_test.cpp.
@@ -279,14 +337,14 @@ Mention BuildFiles::find(const std::string& sourceFile) const {
         const auto known = byPath_.find(name);
         if (known == byPath_.end()) continue;
         for (const std::size_t i : known->second)
-            if (const Token& t = tokens_[i]; t.cmake && !t.commented && (lists.count(t.command) || ownCommands_.count(t.command))) return {Mention::Kind::Conditional, t.where, t.condition, ""};
+            if (const Token& t = tokens_[i]; t.cmake && !t.commented && (lists.count(t.command) || ownCommands_.count(t.command)) && consider({Mention::Kind::Conditional, t.where, t.condition, ""})) return best;
     }
     for (const auto& g : globs_) {
         if (cmakeRead_.count(g.where.substr(0, g.where.rfind(':'))) && g.condition.empty()) continue;
         if (!g.command.empty() && !ownCommands_.count(g.command)) continue;
         // * must not cross a directory, except in GLOB_RECURSE.
         const bool sameDepth = std::count(g.pattern.begin(), g.pattern.end(), '/') == std::count(sourceFile.begin(), sourceFile.end(), '/');
-        if ((sameDepth || g.recursive || (!g.command.empty() && recursesOnVariable_)) && wildcardMatch(g.pattern, sourceFile)) return {Mention::Kind::Conditional, g.where, g.condition, ""};
+        if ((sameDepth || g.recursive || (!g.command.empty() && recursesOnVariable_)) && wildcardMatch(g.pattern, sourceFile) && consider({Mention::Kind::Conditional, g.where, g.condition, ""})) return best;
     }
     return best;
 }
