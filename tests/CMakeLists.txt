@@ -6,7 +6,8 @@ add_executable(rsnr_tests
   json_test.cpp
   report_test.cpp
   run_test.cpp
-  scan_test.cpp)
+  scan_test.cpp
+  $<$<BOOL:${MSVC}>:../src/utf8.manifest>)
 target_link_libraries(rsnr_tests PRIVATE rsnr GTest::gtest_main)
 target_compile_definitions(rsnr_tests PRIVATE
   RSNR_PROGRAM="$<TARGET_FILE:rsneverran>"
