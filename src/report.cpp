@@ -186,16 +186,18 @@ Report makeReport(const ReportOptions& options) {
         }
         if (records[i].hashes != first.hashes) throw CannotCheck("records " + out.jobs[0] + " and " + out.jobs[i] + " do not cover the same test files");
     }
-    out.skippedDirs = first.skippedDirs;
+    std::set<std::string> skipped;  // a job may have downloaded something that the others do not have
+    for (const auto& r : records) skipped.insert(r.skippedDirs.begin(), r.skippedDirs.end());
+    out.skippedDirs.assign(skipped.begin(), skipped.end());
 
     std::vector<Allow> allow;
     if (!options.allowFile.empty()) allow = readAllowFile(options.allowFile);
     std::set<std::string> cmakeRead, targets;
     for (const auto& r : records) cmakeRead.insert(r.cmakeFiles.begin(), r.cmakeFiles.end());
     for (const auto& r : records) targets.insert(r.targets.begin(), r.targets.end());
-    const BuildFiles buildFiles(root, first.skippedDirs, std::move(cmakeRead), std::move(targets));
+    const BuildFiles buildFiles(root, out.skippedDirs, std::move(cmakeRead), std::move(targets));
     ScanOptions same;  // the directories the records were made with
-    same.exclude = first.skippedDirs;
+    same.exclude = out.skippedDirs;
     same.guessVendored = false;
     const SourceTree tree = scanTree(root, same);
     std::map<std::string, Reach> reach;
@@ -291,7 +293,7 @@ std::string asText(const Report& r, bool all) {
     if (hidden) o << plural(hidden, "test") << " in the groups marked \"not a failure\"; --all lists them.\n";
     for (const auto& [f, n] : r.outOfScope) o << "Not checked: " << plural(n, "test macro") << ", " << f << ".\n";
     if (!r.skippedDirs.empty()) {
-        o << "Skipped as third-party code:";
+        o << "Skipped as third-party code or ignored by Git:";
         for (const auto& d : r.skippedDirs) o << " " << d;
         o << "\n";
     }

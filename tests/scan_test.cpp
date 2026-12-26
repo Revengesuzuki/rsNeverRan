@@ -153,6 +153,28 @@ TEST(ScanTree, SkipsThirdPartyCodeAndSaysSo) {
     EXPECT_EQ(t.skippedDirs, (std::vector<std::string>{"libs/mod", "old", "third_party"}));
 }
 
+// A package manager may unpack its sources into a directory of the repository that Git ignores.
+TEST(ScanTree, SkipsWhatGitIgnores) {
+    TempDir d;
+    auto git = [&](std::vector<std::string> a) { a.insert(a.begin(), "git"); return run(a, d.path()).code; };
+    if (git({"init", "-q"}) != 0) GTEST_SKIP() << "no git";
+    const std::string body = "#include <gtest/gtest.h>\nTEST(A, B) {}\n";
+    d.write("test/a.cpp", body);
+    d.write("new/a.cpp", body);
+    d.write(".packages/x/test/a.cpp", body);
+    d.write(".packages/x/CMakeLists.txt", "");
+    d.write("kept/a.cpp", body);
+    d.write("logs/a.txt", "");
+    d.write(".gitignore", ".packages/\n/logs/\n/kept/\n");
+    ScanOptions o;
+    o.include = {"kept"};
+    const auto t = scanTree(d.path(), o);
+    EXPECT_EQ(t.testCount(Framework::GoogleTest), 3u) << "a file that is only new counts";
+    EXPECT_EQ(t.skippedDirs, std::vector<std::string>{".packages"});
+    EXPECT_EQ(scanTree(d.path() / ".packages", {}).testCount(Framework::GoogleTest), 1u) << "asked for something ignored";
+    EXPECT_EQ(scanTree(d.path() / ".packages/x", {}).testCount(Framework::GoogleTest), 1u);
+}
+
 TEST(Hash, IgnoresCarriageReturns) {
     EXPECT_EQ(textHash("a\r\nb\r\n"), textHash("a\nb\n"));
     EXPECT_NE(textHash("a\nb\n"), textHash("a\nc\n"));

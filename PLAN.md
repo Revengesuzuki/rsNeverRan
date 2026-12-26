@@ -49,19 +49,30 @@ Missed tests: 193 cases made on purpose in 15 projects of the second trial, none
 
 ## State and next steps
 
-0.5.0 is out (26 December). New since 0.4.0: the report names the custom target or `POST_BUILD` step that starts a test program, and a larger mixed project is part of the test suite. That project and its smaller relatives found these errors, all fixed:
+0.5.1 is out (26 December) and corrects what the trial with precompiled headers found:
+
+- A forgotten test file that includes no framework, because a precompiled header does it for its neighbours, was only counted as "Not checked". It is judged by those neighbours now.
+- Directories that Git ignores are skipped. A package manager had unpacked a large library into one project, and 3,252 of its tests were reported.
+- A pattern like `"net/*.cpp"` that a project passes to its own CMake function counts as a mention, like `file(GLOB)`.
+- Catch2's `-#` (file names as tags) is handed on when a CTest filter is resolved.
+- With C++20 module scanning, a header written in every build made a finished build look unfinished.
+- `report` needed five minutes for a source tree with 38,000 C++ files. Build files and includes are looked up by name now, and it takes 30 seconds.
+
+New in 0.5.0 (26 December): the report names the custom target or `POST_BUILD` step that starts a test program, and a larger mixed project is part of the test suite. That project and its smaller relatives found these errors, all fixed:
 
 - Tests that get GoogleTest, Catch2 or doctest only through a precompiled header were not checked (seen with GCC and every generator).
 - File names with letters outside ASCII did not match what GoogleTest lists. On Windows the program now runs with the UTF-8 code page.
 - A build with `CMAKE_SUPPRESS_REGENERATION` could not be recorded.
 - Visual Studio: a project with C++20 modules keeps its log under another name, so its headers were not seen. As a precaution, `/WHOLEARCHIVE:` before the name of a library is now read too.
 
-153 tests pass on Linux with GCC and Clang. The suite also passes on macOS and on Windows with Visual C++, there with Visual Studio's generator too, Boost.Test included.
+The whole suite, 161 tests, passes on Linux with GCC and Clang and on macOS. On Windows with Visual C++ all tests but those of Visual Studio's generator passed for 0.5.0. For 0.5.1 only the new tests and the ones near them ran there: 35 tests, all four generators.
 
 1. Try the Visual Studio generator on other people's projects on a Windows computer. Their names must not go into Actions, and there is no such computer to use yet.
-2. Repeat the Linux trial with projects that use precompiled headers. The earlier ones were counted as "unknown framework" there, so the old numbers say nothing about them.
+2. Projects that need what the trial computer does not have (Qt, SDL3, a display, vcpkg) are missing from all trials. Try some.
 3. Bazel, Meson and Xcode are not planned.
 4. From 21 January only audit and bug fixes.
+
+Fifth trial, 26 December: 29 projects with precompiled headers, 5,174 tests, one Linux build each with Ninja (CMake 4.5 and GCC 14, five with CMake 3.28 and GCC 13), 12 of them again with Makefiles, 8 of those with Clang. After the corrections above 41 tests are reported, all checked by hand and real. About 70 other projects did not configure or compile here, mostly for a missing library. To see what is missed, a copy of a running test file was put into every test directory under a new name, once as it is and once without its `#include` lines.
 
 Fourth trial, 26 December: 22 projects with doctest and 26 with Boost.Test, 12,422 tests of these two, one Linux build each with Ninja, `-O0` and every option that looked like "build the tests". No false alarm. 582 reported, all checked by hand. It found that doctest 1.1 could not be asked and that a header written by an always-running target looked like an unfinished build. The names of earlier trials were not kept, so a few projects may have been in them too. Another 30 projects or so did not configure or compile here and say nothing.
 
@@ -77,7 +88,8 @@ Windows without a runner: Wine 9 with the Windows builds of CMake and Ninja and 
 
 ## Small decisions
 
-- Vendored directories and git submodules are skipped by name. The report prints what was skipped.
+- Vendored directories and git submodules are skipped by name, and so is what `git ls-files --ignored --directory` lists. The report prints what was skipped, ignored directories only if C++ files are in them.
+- The precompiled header of another directory says something about a file only if both are below one directory that is not the root of the repository.
 - A test is matched by file and line first. Two tests with the same name in different files are two tests.
 - If CTest lists nothing, the CTest check is skipped and the report says so.
 - CMake versions tried with Makefiles: 3.16, 3.20, 3.28 and 4.5.

@@ -43,6 +43,7 @@ struct Object {
     bool readsCatch = false;
     bool readsDoctest = false;
     std::set<std::string> precompiled;  // directories of the precompiled headers it uses
+    std::set<Framework> forced;         // frameworks in those headers
 };
 
 struct CTestEntry {
@@ -80,6 +81,14 @@ std::string noBackslash(std::string s) {
 }
 
 // One entry of CTest's ENVIRONMENT_MODIFICATION, "NAME=operation:value".
+// a/b/c.cpp: a/b and a. The root counts only for a file that is right in it.
+std::vector<std::string> directoriesOf(const std::string& file) {
+    std::vector<std::string> v;
+    for (auto slash = file.rfind('/'); slash != file.npos && slash > 0; slash = file.rfind('/', slash - 1)) v.push_back(file.substr(0, slash));
+    if (v.empty()) v.emplace_back();
+    return v;
+}
+
 void modify(Environment& env, const std::string& entry) {
 #ifdef _WIN32
     const std::string sep = ";";
@@ -190,8 +199,12 @@ private:
                     o.readsGtest |= it->second->readsGtest;
                     o.readsCatch |= it->second->readsCatch;
                     o.readsDoctest |= it->second->readsDoctest;
+                    if (it->second->readsGtest) o.forced.insert(Framework::GoogleTest);
+                    if (it->second->readsCatch) o.forced.insert(Framework::Catch2);
+                    if (it->second->readsDoctest) o.forced.insert(Framework::Doctest);
                 }
 
+        std::map<std::string, std::set<Framework>> forced;  // the same by directory of the tests
         for (auto& [path, o] : objects) {
             bool bearing = false;
             for (const auto& f : o.reads) {
@@ -205,8 +218,23 @@ private:
                     if (supported(t.framework)) bearing = true;
                 }
                 byFile_[f].push_back(path);
+                if (!o.forced.empty() && !tree_.files.at(f).tests.empty())
+                    for (const auto& d : directoriesOf(f)) forced[d].insert(o.forced.begin(), o.forced.end());
             }
             if (bearing) objects_.emplace(path, o);
+        }
+        // A forgotten file next to those may have no include, and there is no compiler to ask.
+        for (auto& [name, f] : tree_.files) {
+            if (compiled_.count(name) || f.reachesOwnMacro) continue;
+            auto near = forced.end();
+            for (const auto& d : directoriesOf(name)) if (near == forced.end()) near = forced.find(d);
+            if (near == forced.end()) continue;
+            for (auto& t : f.tests) {
+                if (t.framework != Framework::Unknown) continue;
+                const bool catch2 = near->second.count(Framework::Catch2), doctest = near->second.count(Framework::Doctest);
+                if (!t.suite.empty()) { if (near->second.count(Framework::GoogleTest)) t.framework = Framework::GoogleTest; }
+                else if (catch2 != doctest) t.framework = catch2 ? Framework::Catch2 : Framework::Doctest;
+            }
         }
 
         const auto& linked = graph.linked;
@@ -643,10 +671,13 @@ private:
                                                       "--colour-mode", "--use-colour", "--wait-for-keypress", "--shard-count", "--shard-index", "--benchmark-samples",
                                                       "--benchmark-resamples", "--benchmark-confidence-interval", "--benchmark-warmup-time"};
         std::vector<std::string> spec;
+        bool namesAsTags = false;  // adds the tag [#file] to each test, which the spec may ask for
         for (std::size_t i = 0; i < args.size(); ++i) {
             if (takesValue.count(args[i])) ++i;
+            else if (args[i] == "-#" || args[i] == "--filenames-as-tags") namesAsTags = true;
             else if (!args[i].empty() && args[i][0] != '-') spec.push_back(args[i]);
         }
+        if (namesAsTags && !spec.empty()) spec.insert(spec.begin(), "-#");
         return spec;
     }
 

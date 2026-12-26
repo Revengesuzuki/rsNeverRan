@@ -148,6 +148,19 @@ TEST(BuildFiles, GlobsCountOnlyWhereCMakeNeverLooked) {
     EXPECT_EQ(b.find("data/aux/a.cpp").where, "data/CMakeLists.txt:3");
 }
 
+TEST(BuildFiles, AGlobMayBeAnArgumentOfAFunction) {
+    TempDir d;
+    const std::string body = "my_tests(all \"*.cpp\")\nif(NET)\n  my_tests(net SOURCES \"net/*.cpp\")\n  message(\"x/*.cpp\")\nendif()\n";
+    d.write("CMakeLists.txt", "function(my_tests name)\n  file(GLOB S ${ARGN})\nendfunction()\n" + body);
+    const BuildFiles b(d.path(), {}, {"CMakeLists.txt"});
+    EXPECT_EQ(b.find("a.cpp").kind, Mention::Kind::Nowhere);
+    EXPECT_EQ(b.find("net/a.cpp").condition, "if(NET)");
+    EXPECT_EQ(b.find("net/deep/a.cpp").kind, Mention::Kind::Nowhere);
+    EXPECT_EQ(b.find("x/a.cpp").kind, Mention::Kind::Nowhere);
+    d.write("CMakeLists.txt", "function(my_tests name)\n  file(GLOB_RECURSE S ${ARGN})\nendfunction()\n" + body);
+    EXPECT_EQ(BuildFiles(d.path(), {}, {"CMakeLists.txt"}).find("net/deep/a.cpp").condition, "if(NET)");
+}
+
 TEST(BuildFiles, NoticesCommentedOutFiles) {
     TempDir d;
     d.write("CMakeLists.txt", "set(T\n  # \"db/old_test.cpp\"\n  #other_test\n)\n");

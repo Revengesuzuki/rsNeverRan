@@ -202,7 +202,7 @@ private:
             const auto at = l.find(mark);
             if (at == l.npos) continue;
             const std::string why = trim(l.substr(at + mark.size()));
-            if (endsWith(why, " is dirty") || why.find(" of phony edge with no inputs ") != why.npos) continue;
+            if (endsWith(why, " is dirty") || startsWith(why, "loading dyndep file ") || why.find(" of phony edge with no inputs ") != why.npos) continue;
             const bool target = startsWith(why, "output ") && endsWith(why, missing) && why.find("CMakeFiles/") != why.npos && why.find(".dir/") == why.npos;
             const bool update = endsWith(why, "-update" + missing);
             if (!target && !update) return false;
