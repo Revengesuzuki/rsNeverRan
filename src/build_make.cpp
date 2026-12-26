@@ -80,8 +80,17 @@ public:
         for (const auto& line : splitLines(read("CMakeFiles/TargetDirectories.txt"))) {
             const std::string target = inBuild(trim(line));
             if (target.empty() || !fs::exists(dir_.path / target / "build.make")) continue;
-            for (const auto& l : splitLines(read(target + "/build.make")))
-                if (startsWith(l, "\t")) v.push_back({fs::path(target).stem().string(), slashes(l.substr(l.find_first_not_of("\t@")))});
+            // Every line has a shell of its own, but nmake stays in the directory of the line before.
+            const bool stays = startsWith(dir_.generator, "NMake");
+            std::string all;
+            for (const auto& l : splitLines(read(target + "/build.make"))) {
+                if (!startsWith(l, "\t")) continue;
+                all += slashes(l.substr(l.find_first_not_of("\t@"))) + "\n";
+                if (stays) continue;
+                v.push_back({fs::path(target).stem().string(), all});
+                all.clear();
+            }
+            if (stays) v.push_back({fs::path(target).stem().string(), all});
         }
         return v;
     }

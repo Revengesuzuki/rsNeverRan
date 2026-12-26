@@ -127,7 +127,8 @@ public:
                 for (const auto& e : elements(t.second, element)) {
                     std::string c = value(e.body, tag);
                     replaceAll(c, "$(Configuration)", configuration_);
-                    if (!c.empty()) v.push_back({fs::path(t.first).stem().string(), forward(unescaped(c))});
+                    // It starts in the directory of the project.
+                    if (!c.empty()) v.push_back({fs::path(t.first).stem().string(), "cd \"./" + fs::path(t.first).parent_path().generic_string() + "\"\n" + forward(unescaped(c))});
                 }
         return v;
     }
@@ -237,6 +238,8 @@ private:
             const std::string known = oneSpelling(dir_.path / from);
             for (const auto& d : notRecorded_)
                 if (o.built && startsWith(known, d)) throw CannotCheck("Visual Studio does not record what it reads in " + d + ", so a project there cannot be checked. Move it or use Ninja");
+            // Without this log a changed header would go unnoticed.
+            if (o.built && reads.empty()) throw CannotCheck("Visual Studio left no log of what it read for " + file);
             if (const auto r = reads.find(known); r != reads.end()) o.reads = r->second;
             p.objects.push_back(to);
             inputs.push_back(to);
@@ -273,7 +276,8 @@ private:
             if (d.path().extension() != ".tlog" || !d.is_directory(ec)) continue;
             for (const auto& f : fs::directory_iterator(d.path(), ec)) {
                 const std::string name = f.path().filename().string();
-                if ((!startsWith(name, "CL.") && !startsWith(name, "clang")) || name.find(".read.") == name.npos) continue;
+                // CL.read.1.tlog, clang-cl.read.1.tlog, and with modules Microsoft.Build.CPPTasks.CL.read.1.tlog
+                if ((name.find("CL.") == name.npos && !startsWith(name, "clang")) || name.find(".read.") == name.npos) continue;
                 std::vector<std::vector<std::string>*> of;
                 for (auto& line : splitLines(utf8(readFile(f.path())))) {
                     if (line.empty() || line[0] == '#') continue;
