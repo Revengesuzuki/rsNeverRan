@@ -793,6 +793,9 @@ target_link_libraries(app product)
 #endif
 
 TEST_P(Project, NamesOutsideAsciiAreRead) {
+#ifdef _MSC_VER
+    if (!visualStudio()) GTEST_SKIP() << "nmake cannot link such a program, and Ninja wants to compile the files again every time";
+#endif
     const std::string sub = "gr\xC3\xB6\xC3\x9F" "e";  // größe
     cmakeLists("add_subdirectory(" + sub + ")\n");
     write(sub + "/CMakeLists.txt", "if(MSVC)\n  add_compile_options(/utf-8)\nendif()\nadd_executable(t \xC3\xA7" "ay.cpp)\ntarget_link_libraries(t GTest::gtest_main)\nadd_test(NAME t COMMAND t)\n");
