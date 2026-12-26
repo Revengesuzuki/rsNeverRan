@@ -82,6 +82,19 @@ The whole suite passes for 0.6.1: 170 tests on Linux with GCC and Clang and on m
 2. Bazel, Meson and Xcode are not planned.
 3. From 21 January only audit and bug fixes.
 
+Eighth trial, planned on 26 December. These rules were uploaded before the first project was built, and the result is added below them.
+
+- Question: how many reported tests are false alarms in projects that 0.6.1 has never seen? The released 0.6.1 makes the first pass. Numbers after a correction are given next to those of the first pass and do not replace them.
+- Source: 8 code searches on GitHub, up to 100 results each. Four look for a `CMakeLists.txt` in the top directory with `gtest_discover_tests`, `catch_discover_tests`, `doctest_discover_tests` or `unit_test_framework`. Four look for workflow files that contain `ctest`, `ubuntu` and one of `gtest`, `catch2`, `doctest` or `ninja`.
+- Left out: all 1,278 projects of the seventh trial's searches and every project with the same name as one of them or as an earlier one in the list. The names of the older trials were not kept.
+- Order: the SHA-256 of `rsNeverRan-8:owner/name`. Projects are taken from the top.
+- Skipped without a build: more than 100 MB of files with submodules, no `CMakeLists.txt` in the top directory, fewer than 3 files with tests.
+- Build: Linux, GCC 13, CMake 3.28, Ninja, `-O0`, `BUILD_TESTING=ON` and every option of the project with TEST in its name. Nothing is adjusted by hand for one project. Limits: 3 minutes to configure, 10 minutes to build.
+- End: 100 projects that passed the filter, or 5 hours of building, whichever comes first.
+- Counted apart: not configured, not built, too slow, built without tests, refused by `record`.
+- Check by hand: every reported file, against the build files, the CI files and the list of CTest. A false alarm is a test that this build does contain and start, a file that a build file names and another configuration would build, or something that is no test. A test left out on purpose is not a false alarm.
+- Limits: one build per project, one system, one compiler, one generator. It says nothing about projects that do not build here, about missed tests, or about Windows and macOS.
+
 Seventh trial, 26 December, for the rule about unused `CMakeLists.txt` files: 14 code searches gave 1,278 projects, half of the searches for unusual ways to add a directory. Without copies of the same name 1,147 were left, and their order was fixed by a hash before the first was cloned. 69 were larger than 250 MB, 5 could not be cloned, 461 had fewer than 3 test files. The other 612 were configured once with every option that has TEST in its name, and CMake's `--trace` gave the `CMakeLists.txt` files it went through, 4,022 of them. 175 projects finished configuring, 433 stopped earlier, 4 had no project to start with. A file that CMake went through and the rule calls unused is a false alarm that needs no check by hand: 7 in 2 projects for 0.6.0, none for 0.6.1. 150 test files in 19 projects are called unused by 0.6.1, checked by hand: 140 are. The names of earlier trials were not kept, so a few projects may have been in them too.
 
 The first 40 of the 175 were built for up to 7 minutes: 11 with tests, 5 without, 17 with compile or link errors, 3 too slow, 1 did not configure a second time, 3 refused by `record`. The 11 have 7,136 tests, 625 reported, all real. 0.6.0 and 0.6.1 give the same report for all 11.
