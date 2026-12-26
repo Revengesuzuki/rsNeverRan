@@ -95,6 +95,7 @@ Windows without a runner: Wine 9 with the Windows builds of CMake and Ninja and 
 - Without regeneration rules the list of CMake files comes from the `cmake_install.cmake` files, which name their source directory.
 - If Visual Studio leaves no log of what it read for a project, the build is refused.
 - With Visual C++, file names outside ASCII are only tested with Visual Studio's generator. nmake cannot link such a program and Ninja never finishes the build.
+- The mixed test project switches `CMAKE_LINK_DEPENDS_USE_LINKER` off. Without it, CMake 4.5, GNU ld and Ninja together never finish a build with spaces in its names. CMake 3.28 does not have the problem. A `&` or an apostrophe in a directory name has the same effect with Ninja 1.11, so the project has neither.
 - The Visual Studio tests take minutes, so CI has its own choice for them.
 - A target name is not a mention of a source file. Only commands the project defines itself, `set`, `list` and `foreach` can turn a bare word into one.
 - A glob whose files go only to a custom target (clang-format, cppcheck) is not a mention.
