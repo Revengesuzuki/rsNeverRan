@@ -57,7 +57,7 @@ struct RecordOptions {
     ScanOptions scan;
 };
 
-// Throws CannotCheck if the build is unfinished or not a CMake build with Ninja or Makefiles.
+// Throws CannotCheck if the build is unfinished or not a CMake build with Ninja, Makefiles or Visual Studio.
 Record makeRecord(RecordOptions options);
 
 // Exposed for tests.

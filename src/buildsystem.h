@@ -2,6 +2,7 @@
 #pragma once
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -46,9 +47,25 @@ public:
 
 std::unique_ptr<BuildSystem> openNinja(const BuildDir& dir);
 std::unique_ptr<BuildSystem> openMakefiles(const BuildDir& dir);
+std::unique_ptr<BuildSystem> openVisualStudio(const BuildDir& dir);
 std::unique_ptr<BuildSystem> openBuildSystem(const BuildDir& dir);  // by generator; throws CannotCheck
 
 [[noreturn]] void unfinished(const std::string& why);
+
+// Shared by the generators that are not asked but read.
+class FileTimes {
+public:
+    explicit FileTimes(fs::path build) : build_(std::move(build)) {}
+    // Calls unfinished() if the output is missing or older than one of its inputs.
+    void requireFresh(const std::string& step, const std::string& output, const std::vector<std::string>& inputs, bool mustExist) const;
+
+private:
+    fs::path build_;
+    mutable std::map<std::string, std::optional<fs::file_time_type>> times_;
+};
+std::string withoutBuildDir(const BuildDir& dir, const std::string& path);  // relative to it, if it is in there
+void dropOtherLanguages(BuildGraph& graph);                                 // no test is in a C or assembler object
+std::string onlyOneBuilt(const std::vector<std::string>& configurations);   // throws CannotCheck if none is or several are
 
 // Exposed for tests.
 std::vector<std::string> readDepfile(std::string_view text);  // the prerequisites in the output of gcc -MD
