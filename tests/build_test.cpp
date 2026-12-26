@@ -4,6 +4,7 @@
 
 #include <cctype>
 #include <chrono>
+#include <cstdlib>
 #include <thread>
 
 #include "buildsystem.h"
@@ -769,6 +770,15 @@ TEST_F(VisualStudioFiles, TellWhetherTheBuildIsFinished) {
     fs::remove(dir.path() / "s/own.h");
     EXPECT_THROW(open()->requireFinished({}), CannotCheck) << "a header is gone";
 }
+
+#ifdef _WIN32
+TEST_F(VisualStudioFiles, AreRefusedWhereNothingIsRecorded) {
+    const std::string before = std::getenv("LOCALAPPDATA") ? std::getenv("LOCALAPPDATA") : "";
+    _putenv_s("LOCALAPPDATA", root.c_str());
+    EXPECT_THROW(open(), CannotCheck);
+    _putenv_s("LOCALAPPDATA", before.c_str());
+}
+#endif
 
 TEST(Depfiles, ListWhatTheCompilerRead) {
     using V = std::vector<std::string>;
