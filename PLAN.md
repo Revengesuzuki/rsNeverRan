@@ -21,7 +21,7 @@ One build is not enough evidence. In a trial on 17 projects, a plain comparison 
 ## Causes, in the order they are looked at
 
 1. No build file names the source file, or it is commented out.
-2. Only a `CMakeLists.txt` that nothing adds names it.
+2. Only a `CMakeLists.txt` that nothing adds names it. In doubt it counts as added.
 3. The target exists but was not built.
 4. The test is in a binary that CTest does not start.
 5. The object was compiled, but the linker left it out.
@@ -50,7 +50,15 @@ Missed tests: 193 cases made on purpose in 15 projects of the second trial, none
 
 ## State and next steps
 
-0.6.0 is out (26 December). New since 0.5.1: a test file that is named only in a `CMakeLists.txt` nothing adds is reported with a cause of its own. The sixth trial found a project where 149 tests had never been built for this reason, and 0.5.1 had only listed them.
+0.6.1 (26 December) corrects what a trial of the rule for unused `CMakeLists.txt` files found. All of these made it too sure of itself:
+
+- `subdirs(${DIRS})`, `include(${dir}/CMakeLists.txt)`, a call that goes over several lines, a loop variable called `PATH` or `ROOT`, and a function defined in one `CMakeLists.txt` and called from another can add a directory too.
+- A macro of a module outside the project may add `test` in every project. `record` writes down which directories such modules add (`adds` in the JSON file).
+- A `CMakeLists.txt` with no other above it is where somebody starts CMake, even without `project()`.
+- macOS and Windows accept `CmakeLists.txt`. It is read now.
+- Jamfiles, `xmake.lua`, premake files, Xcode projects and `Makefile.*` count as build files of another system. Tests named only in a Jamfile had been reported.
+
+0.6.0 (26 December): a test file that is named only in a `CMakeLists.txt` nothing adds is reported with a cause of its own. The sixth trial found a project where 149 tests had never been built for this reason, and 0.5.1 had only listed them.
 
 0.5.1 (26 December) corrects what the trial with precompiled headers found:
 
@@ -68,11 +76,15 @@ New in 0.5.0 (26 December): the report names the custom target or `POST_BUILD` s
 - A build with `CMAKE_SUPPRESS_REGENERATION` could not be recorded.
 - Visual Studio: a project with C++20 modules keeps its log under another name, so its headers were not seen. As a precaution, `/WHOLEARCHIVE:` before the name of a library is now read too.
 
-The whole suite, 162 tests, passes on Linux with GCC and Clang and on macOS. On Windows with Visual C++ all tests but those of Visual Studio's generator passed for 0.5.0. For 0.5.1 and 0.6.0 only the new tests and the ones near them ran there, 35 and 25 of them, with all four generators.
+The whole suite passes for 0.6.1: 170 tests on Linux with GCC and Clang and on macOS, 211 on Windows with Visual C++ and all four generators in one run of 19 minutes (3 of them skipped, for file names outside ASCII with Ninja and NMake). To repeat that run, choose `windows` and enter `.` as the name.
 
 1. Try the Visual Studio generator on other people's projects on a Windows computer. Their names must not go into Actions, and there is no such computer to use yet.
 2. Bazel, Meson and Xcode are not planned.
 3. From 21 January only audit and bug fixes.
+
+Seventh trial, 26 December, for the rule about unused `CMakeLists.txt` files: 14 code searches gave 1,278 projects, half of the searches for unusual ways to add a directory. Without copies of the same name 1,147 were left, and their order was fixed by a hash before the first was cloned. 69 were larger than 250 MB, 5 could not be cloned, 461 had fewer than 3 test files. The other 612 were configured once with every option that has TEST in its name, and CMake's `--trace` gave the `CMakeLists.txt` files it went through, 4,022 of them. 175 projects finished configuring, 433 stopped earlier, 4 had no project to start with. A file that CMake went through and the rule calls unused is a false alarm that needs no check by hand: 7 in 2 projects for 0.6.0, none for 0.6.1. 150 test files in 19 projects are called unused by 0.6.1, checked by hand: 140 are. The names of earlier trials were not kept, so a few projects may have been in them too.
+
+The first 40 of the 175 were built for up to 7 minutes: 11 with tests, 5 without, 17 with compile or link errors, 3 too slow, 1 did not configure a second time, 3 refused by `record`. The 11 have 7,136 tests, 625 reported, all real. 0.6.0 and 0.6.1 give the same report for all 11.
 
 Sixth trial, 26 December: 56 projects in a list that was fixed before the first build: 20 with Qt, 12 with SDL3, 16 with vcpkg, 8 whose CI uses a virtual display. They were taken from a code search in the order of a hash of their names, without projects of the trial before no larger than 250 MB and with at least 3 test files. Qt 6.8 came from the Qt archive, SDL 3.4 was built here, and vcpkg fetched packages where it could. 24 were built with their tests: 11 with Qt, 5 with SDL3, 3 with vcpkg, 5 from the last group. 32 were not: missing packages and vcpkg downloads that failed, code for Windows only, compile errors with GCC 14, and two that were too large for 7 GB of memory or the disk. 7,213 tests, 159 reported, all real, no false alarm. 17 finished builds were recorded with and without a display, with the same result. The project of the fifth trial that needs one to list its tests works with `xvfb-run`: 86 of its 92 tests are in the build, 6 are behind `#if`. 10 projects were built again with Makefiles, 5 of them with Clang, without a difference.
 
@@ -96,6 +108,8 @@ Windows without a runner: Wine 9 with the Windows builds of CMake and Ninja and 
 - The precompiled header of another directory says something about a file only if both are below one directory that is not the root of the repository.
 - A test is matched by file and line first. Two tests with the same name in different files are two tests.
 - A `CMakeLists.txt` is called unused only if there is no doubt: a word with the name of its directory in the arguments of any command that could add it is enough to list it instead. Commands that only name targets, include directories or files do not count.
+- With `cmake_minimum_required` but without `project()`, a `CMakeLists.txt` below another one still counts as unused if nothing adds it. Two projects of the seventh trial have such files, and both are leftovers.
+- `add_subdirectory(${NAME_SOURCE_DIR})` most likely adds a fetched project and proves nothing about a directory here.
 - `if(!APPLE)` is never true in CMake, and one project of the sixth trial loses 8 tests that way. They are listed as behind a condition. A check for this one mistake is not worth its own cause.
 - If CTest lists nothing, the CTest check is skipped and the report says so.
 - CMake versions tried with Makefiles: 3.16, 3.20, 3.28 and 4.5.
