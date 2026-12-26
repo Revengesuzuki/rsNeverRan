@@ -1,0 +1,54 @@
+# Changes
+
+## 0.6.2 (27 December 2026)
+
+Two false alarms from a trial with 100 new projects:
+
+- `my_test(unit/DayTest)` counts as a mention of `unit/DayTest.cpp`, however short the name is.
+- `test${SUFFIX}.cpp` counts as one of `test_debug_on.cpp` if `SUFFIX` is put together from other variables.
+
+Errors found by reading the code and by changing it on purpose to see whether a test fails:
+
+- Comments in brackets, `#[[ ... ]]`, were read as code. A file named only in there was listed and not reported.
+- After an escaped quote such as `"\""` in a CMake file, the commands that follow were not recognised.
+- `doctest_discover_tests(tests)` and similar commands counted as a sign that the directory `tests` is used.
+- A finished Ninja build was refused if a program has a space in its name and a custom target runs in every build.
+- `cmake -E env A=1 -- ./tests` in a custom target was not recognised as the step that starts the tests.
+- Test names written as raw strings, `R"(...)"`, were read wrongly, and a test whose parenthesis is on the next line was not seen.
+- A record with an unknown escape sequence was read instead of refused.
+
+## 0.6.1 (26 December 2026)
+
+A trial of the rule for unused `CMakeLists.txt` files found that it was too sure of itself:
+
+- `subdirs(${DIRS})`, `include(${dir}/CMakeLists.txt)`, a call that goes over several lines, a loop variable called `PATH` or `ROOT`, and a function defined in one `CMakeLists.txt` and called from another can add a directory too.
+- A macro of a module outside the project may add `test` in every project. `record` writes down which directories such modules add (`adds` in the JSON file).
+- A `CMakeLists.txt` with no other above it is where somebody starts CMake, even without `project()`.
+- macOS and Windows accept `CmakeLists.txt`. It is read now.
+- Jamfiles, `xmake.lua`, premake files, Xcode projects and `Makefile.*` count as build files of another system. Tests named only in a Jamfile had been reported.
+
+## 0.6.0 (26 December 2026)
+
+A test file that is named only in a `CMakeLists.txt` nothing adds is reported with a cause of its own. The sixth trial found a project where 149 tests had never been built for this reason, and 0.5.1 had only listed them.
+
+## 0.5.1 (26 December 2026)
+
+A trial with precompiled headers found these errors:
+
+- A forgotten test file that includes no framework, because a precompiled header does it for its neighbours, was only counted as "Not checked". It is judged by those neighbours now.
+- Directories that Git ignores are skipped. A package manager had unpacked a large library into one project, and 3,252 of its tests were reported.
+- A pattern like `"net/*.cpp"` that a project passes to its own CMake function counts as a mention, like `file(GLOB)`.
+- Catch2's `-#` (file names as tags) is handed on when a CTest filter is resolved.
+- With C++20 module scanning, a header written in every build made a finished build look unfinished.
+- `report` needed five minutes for a source tree with 38,000 C++ files. Build files and includes are looked up by name now, and it takes 30 seconds.
+
+## 0.5.0 (26 December 2026)
+
+The report names the custom target or `POST_BUILD` step that starts a test program, and a larger mixed project is part of the test suite. That project and its smaller relatives found these errors, all fixed:
+
+- Tests that get GoogleTest, Catch2 or doctest only through a precompiled header were not checked (seen with GCC and every generator).
+- File names with letters outside ASCII did not match what GoogleTest lists. On Windows the program now runs with the UTF-8 code page.
+- A build with `CMAKE_SUPPRESS_REGENERATION` could not be recorded.
+- Visual Studio: a project with C++20 modules keeps its log under another name, so its headers were not seen. As a precaution, `/WHOLEARCHIVE:` before the name of a library is now read too.
+
+Earlier versions are described in their release notes.

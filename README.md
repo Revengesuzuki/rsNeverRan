@@ -8,7 +8,7 @@ $ rsneverran record --build build --job linux -o linux.json
 recorded 3 tests, 1 of them in this build
 
 $ rsneverran report --source . linux.json
-rsNeverRan 0.6.1, 1 recorded build: linux
+rsNeverRan 0.6.2, 1 recorded build: linux
 
        3  tests in the source
        1  in at least one recorded build
@@ -87,7 +87,7 @@ jobs:
       # install Ninja and your libraries, then:
       - run: cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=${{ matrix.compiler }}
       - run: cmake --build build
-      - uses: Revengesuzuki/rsNeverRan@v0.6.1
+      - uses: Revengesuzuki/rsNeverRan@v0.6.2
         with:
           command: record
           job: ${{ matrix.compiler }}
@@ -104,7 +104,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: records
-      - uses: Revengesuzuki/rsNeverRan@v0.6.1
+      - uses: Revengesuzuki/rsNeverRan@v0.6.2
         with:
           command: report
           records: records/*/rsneverran.json
@@ -183,20 +183,23 @@ It was run on open-source projects, one trial after the other, and corrected aft
 | 29 with precompiled headers | 5,174 | 4,689 | 354 | 90 | 41 | 3,421 |
 | 24 with Qt, SDL3, vcpkg or a virtual display | 7,213 | 6,838 | 153 | 63 | 159 | 0 |
 | 11 that could be built out of 40, taken in a random order | 7,136 | 5,462 | 1,049 | 0 | 625 | 0 |
+| 33 that could be built out of 100, by rules written down before the first build | 6,454 | 5,857 | 592 | 0 | 5 | 6 |
 
-All 1,525 tests in the column "Reported" were checked by hand and are real:
+All 1,530 tests in the column "Reported" were checked by hand and are real:
 
-- 1,157 are in files that no build file names, or that are commented out there.
+- 1,162 are in files that no build file names, or that are commented out there.
 - 253 are in directories whose `CMakeLists.txt` no CMake file adds. 149 of them are in one project, 104 in another.
 - 115 are in programs that CTest does not start, or does not start for this test. At least 64 of these are left out on purpose, because they are benchmarks or belong to a filter. They should go into an `--allow` file. Two others are in a large project where `gtest_add_tests()` overlooks a test whose arguments go over two lines.
 
-Each false alarm came from a habit of one project: programs with a version number that CTest starts through a symbolic link, file names put together in a loop, a library unpacked into a directory that Git ignores (3,252 tests), a pattern like `"net/*.cpp"` passed to a project's own CMake function, Catch2 tests started by file name (`-#`). All have a test now. Other projects will have habits that nobody has thought of yet.
+The last row is the best measure of what to expect. The released version 0.6.1 made its first pass, on projects it had not seen before. It reported 37 tests in 6 of the 36 projects that were built, and 15 of them in 2 projects were false alarms. 9 of the 15 are not in the table, because that project was built without its tests. Both causes are corrected in 0.6.2.
+
+Each false alarm came from a habit of one project: programs with a version number that CTest starts through a symbolic link, file names put together in a loop, a library unpacked into a directory that Git ignores (3,252 tests), a pattern like `"net/*.cpp"` passed to a project's own CMake function, Catch2 tests started by file name (`-#`), a file name with a part that is put together from several variables. All have a test now. Other projects will have habits that nobody has thought of yet.
 
 The rule for a `CMakeLists.txt` that is never used got a trial of its own on 612 projects, from a list that was fixed before the first of them was looked at. Most of them do not build here, but CMake can tell which files it goes through until it stops. It went through 4,022 `CMakeLists.txt` files. Version 0.6.0 would have called 7 of them unused, version 0.6.1 none. In 19 of the projects, version 0.6.1 finds 150 test files that only an unused `CMakeLists.txt` names. By hand, that is true for 140. The other 10 belong to a project that needs a CMake module of its own organisation, and a macro in there adds the directory `test`. `record` reads such modules in a finished build, but this project could not be built.
 
 The builds were made on Linux with Ninja. The three generators of the second row gave the same result for every test. So did 22 projects of the fourth and fifth row that were built again with Makefiles, 13 of them with Clang. 4 projects with 1,014 tests were built again on Windows with Visual C++, with Ninja, NMake and Ninja Multi-Config. The results were the same, and nothing was reported.
 
-Projects that did not build here say nothing and are not in the table: about 30 for the third row, about 70 for the fourth, 32 for the fifth, and 29 of the 40 for the last. Of these 29, 21 did not configure, compile or link in 7 minutes, 5 built without their tests, and 3 were refused: Ninja never calls two of them finished, and one builds its tests only with a target of its own.
+Projects that did not build here say nothing and are not in the table: about 30 for the third row, about 70 for the fourth, 32 for the fifth, 29 of the 40 for the sixth and 67 of the 100 for the last. Of the 29, 21 did not configure, compile or link in 7 minutes, 5 built without their tests, and 3 were refused: Ninja never calls two of them finished, and one builds its tests only with a target of its own. Of the 67, 47 did not configure, 15 did not compile or link, 2 took more than 10 minutes, and 3 were built without their tests.
 
 ### Missing, but not reported
 

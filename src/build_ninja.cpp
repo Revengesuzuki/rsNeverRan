@@ -68,7 +68,7 @@ public:
         // them. In that case look at the times of the files instead.
         const bool byTimes = (external && !custom) || onlyStepsThatAlwaysRun(args, manifest);
         for (const auto& step : pending)
-            if (!byTimes || !newerThanInputs(step.substr(step.rfind(' ') + 1))) unfinished(step);
+            if (!byTimes || !newerThanInputs(outputOf(step))) unfinished(step);
     }
 
     BuildGraph graph() const override {
@@ -209,6 +209,16 @@ private:
             any = true;
         }
         return any;
+    }
+
+    // Linking CXX executable "my program"
+    static std::string outputOf(const std::string& step) {
+        for (const std::string word : {" object ", " executable ", " library ", " module "})
+            if (const auto at = step.find(word); at != step.npos) {
+                const std::string name = step.substr(at + word.size());
+                return name.size() > 1 && name.front() == '"' && name.back() == '"' ? name.substr(1, name.size() - 2) : name;
+            }
+        return step.substr(step.rfind(' ') + 1);
     }
 
     bool newerThanInputs(const std::string& output) const {

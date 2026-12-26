@@ -7,6 +7,7 @@
 
 #include "buildfiles.h"
 #include "temp_dir.h"
+#include "version.h"
 
 using namespace rsnr;
 
@@ -137,6 +138,129 @@ TEST_F(Merge, FileIncludedByAnotherSourceFollowsThatFile) {
     EXPECT_EQ(report({rec}).entries.at(0).why, "included by all.cpp, see x/CMakeLists.txt:1, but no CMake file adds the directory x");
 }
 
+class Output : public ::testing::Test {
+protected:
+    void SetUp() override {
+        r.jobs = {"linux", "mac"};
+        r.inSource = 1234567;
+        r.seen = 1234550;
+        r.allowed = 2;
+        r.skippedDirs = {"third_party", "out"};
+        r.notes = {"a | b"};
+        r.outOfScope = {{"Unity", 1}, {"home-made", 3}};
+        for (int i = 1; i <= 7; ++i) add("a,b.cpp", i, "A.T" + std::to_string(i), Cause::NoBuildFile, "nothing names it");
+        add("b.cpp", 3, "B.One", Cause::NoBuildFile, "nothing\nnames `<it>`");
+        add("c.cpp", 4, "C.One", Cause::NotLinked, "50% lost:\r\nyes");
+        add("d.cpp", 5, "D.One", Cause::CompiledOut, "#if X");
+        add("e.cpp", 6, "E.One", Cause::Unclear, "it did not answer");
+    }
+    void add(const std::string& file, int line, const std::string& name, Cause cause, const std::string& why) {
+        r.entries.push_back({{file, line, name, Framework::Catch2, State::NotCompiled, "evidence"}, cause, why});
+    }
+    Report r;
+};
+
+TEST_F(Output, TextHasTheNumbersFirstAndFiveTestsPerFile) {
+    const std::string head = std::string("rsNeverRan ") + kVersion + ", 2 recorded builds: linux mac\n\n"
+        " 1234567  tests in the source\n 1234550  in at least one recorded build\n       2  in the allow file\n"
+        "       8  File is named in no build file\n       1  Compiled, but missing from the test binary\n";
+    const std::string tail = "Not checked: 1 test macro, Unity.\nNot checked: 3 test macros, home-made.\nSkipped as third-party code or ignored by Git: third_party out\nNote: a | b\n";
+    const std::string files = "File is named in no build file\n  a,b.cpp  7 tests\n    nothing names it\n      line 1  A.T1\n      line 2  A.T2\n      line 3  A.T3\n      line 4  A.T4\n      line 5  A.T5\n";
+    const std::string rest = "  b.cpp  1 test\n    nothing\nnames `<it>`\n      line 3  B.One\nCompiled, but missing from the test binary\n  c.cpp  1 test\n    50% lost:\r\nyes\n      line 4  C.One\n";
+    const std::string guarded = "Removed by #if in every recorded build\n  d.cpp  1 test\n    #if X\n      line 5  D.One\n", unclear = "Could not be checked\n  e.cpp  1 test\n    it did not answer\n      line 6  E.One\n";
+    auto body = [&](const std::string& text) { return text.substr(0, text.rfind('\n', text.size() - 2) + 1); };  // without the verdict
+    EXPECT_EQ(body(asText(r, false)), head + "       1  Removed by #if in every recorded build (not a failure)\n       1  Could not be checked\n\n" + files + "      and 2 more\n" + rest + unclear +
+                                          "\n1 test in the groups marked \"not a failure\"; --all lists them.\n" + tail);
+    EXPECT_EQ(body(asText(r, true)), head + "       1  Removed by #if in every recorded build (not a failure)\n       1  Could not be checked\n\n" + files + "      line 6  A.T6\n      line 7  A.T7\n" + rest + guarded + unclear + "\n" + tail);
+    r.strict = true;
+    EXPECT_NE(asText(r, false).find("       1  Removed by #if in every recorded build\n"), std::string::npos);
+    r.entries.erase(r.entries.begin(), r.entries.begin() + 9);
+    r.entries.pop_back();
+    r.strict = false;
+    r.allowed = 0;
+    EXPECT_NE(asText(r, false).find("(not a failure)\n\n1 test in the groups"), std::string::npos) << "no second empty line";
+    EXPECT_EQ(asText(r, false).find("allow file"), std::string::npos);
+    const Report none;
+    EXPECT_EQ(asText(none, false), std::string("rsNeverRan ") + kVersion + ", 0 recorded builds:\n\n       0  tests in the source\n       0  in at least one recorded build\n\nNo test found in the source.\n");
+}
+
+TEST_F(Output, VerdictSaysWhatWasFound) {
+    auto last = [&] { const auto t = asText(r, false); return t.substr(t.rfind('\n', t.size() - 2) + 1); };
+    EXPECT_EQ(last(), "9 tests not in any recorded build; 1 more test could not be checked. Not checked: 4 test macros of other frameworks.\n");
+    r.anyCompiled = true;
+    r.outOfScope.clear();
+    r.entries.erase(r.entries.begin(), r.entries.begin() + 9);
+    EXPECT_NE(last().find("1 test could not be checked"), std::string::npos) << last();
+    EXPECT_EQ(r.exitCode(), 2);
+    r.entries.pop_back();
+    EXPECT_EQ(last(), "No failure; 1 test not in any recorded build for the reasons above.\n");
+    r.entries.clear();
+    EXPECT_EQ(last(), "Every test is in a recorded build.\n");
+    EXPECT_EQ(r.exitCode(), 0);
+}
+
+TEST_F(Output, MarkdownIsATable) {
+    EXPECT_EQ(asMarkdown(r), "### rsNeverRan: 9 tests not in any recorded build; 1 more test could not be checked. Not checked: 4 test macros of other frameworks\n\n1234550 of 1234567 tests in the source are in at least one of 2 recorded builds.\n\n"
+                             "| Tests | File | Cause | Evidence |\n|---:|---|---|---|\n| 7 | a,b.cpp | **File is named in no build file** | nothing names it |\n"
+                             "| 1 | b.cpp | **File is named in no build file** | nothing names \\`\\<it>\\` |\n| 1 | c.cpp | **Compiled, but missing from the test binary** | 50% lost:\r yes |\n"
+                             "| 1 | d.cpp | Removed by #if in every recorded build | #if X |\n| 1 | e.cpp | Could not be checked | it did not answer |\n"
+                             "\nNot checked: 1 test macro, Unity.\n\nNot checked: 3 test macros, home-made.\n\nNote: a \\| b\n");
+    EXPECT_EQ(asMarkdown(Report{}), "### rsNeverRan: no test found\n\n0 of 0 tests in the source are in at least one of 0 recorded builds.\n\n");
+    r.entries.clear();
+    for (int i = 0; i < 101; ++i) add("f" + std::to_string(i), 1, "X", Cause::NoBuildFile, "");
+    const auto many = asMarkdown(r);
+    EXPECT_NE(many.find("| f99 |"), std::string::npos);
+    EXPECT_EQ(many.find("| f100 |"), std::string::npos);
+    EXPECT_NE(many.find("\nOnly the first 100 of 101 rows are shown.\n"), std::string::npos);
+}
+
+TEST_F(Output, AnnotationsNameOneLinePerFile) {
+    EXPECT_EQ(asAnnotations(r), "::error file=a%2Cb.cpp,line=1,title=7 tests not in any recorded build::File is named in no build file: nothing names it\n"
+                                "::error file=b.cpp,line=3,title=1 test not in any recorded build::File is named in no build file: nothing%0Anames `<it>`\n"
+                                "::error file=c.cpp,line=4,title=1 test not in any recorded build::Compiled, but missing from the test binary: 50%25 lost:%0D%0Ayes\n"
+                                "::warning file=e.cpp,line=6,title=1 test could not be checked::Could not be checked: it did not answer\n");
+}
+
+TEST_F(Output, JsonHasEverything) {
+    r.entries.erase(r.entries.begin() + 1, r.entries.begin() + 9);
+    const Json j = Json::parse(asJson(r).dump());
+    EXPECT_EQ(j["jobs"].items().at(1).string(), "mac");
+    EXPECT_EQ(j["notes"].items().at(0).string(), "a | b");
+    EXPECT_EQ(j["in_source"].integer(), 1234567);
+    EXPECT_EQ(j["seen"].integer(), 1234550);
+    EXPECT_EQ(j["allowed"].integer(), 2);
+    EXPECT_EQ(j["findings"].integer(), 1);
+    ASSERT_EQ(j["not_seen"].items().size(), 3u);
+    const Json& e = j["not_seen"].items()[0];
+    EXPECT_EQ(e["file"].string() + e["name"].string() + e["framework"].string() + e["cause"].string() + e["evidence"].string(), "a,b.cppA.T1Catch2no-build-filenothing names it");
+    EXPECT_EQ(e["line"].integer(), 1);
+    EXPECT_TRUE(e["finding"].boolean());
+    EXPECT_FALSE(j["not_seen"].items()[1]["finding"].boolean());
+}
+
+TEST(Records, KeepEverythingInTheirFile) {
+    Record r;
+    r.job = "linux";
+    r.system = "Linux x86_64";
+    r.usesCTest = true;
+    r.notes = {"n"};
+    r.skippedDirs = {"third_party"};
+    r.cmakeFiles = {"CMakeLists.txt", "a/CMakeLists.txt"};
+    r.addedOutside = {"te*"};
+    r.targets = {"t", "u"};
+    r.hashes = {{"t.cpp", "abc"}};
+    r.tests = {{"t.cpp", 7, "A.B", Framework::Doctest, State::NotLinked, "lost"}};
+    const std::string text = r.toJson().dump();
+    EXPECT_EQ(Json::parse(text)["tool"].string(), std::string("rsNeverRan ") + kVersion);
+    const Record b = Record::fromJson(Json::parse(text), "x");
+    EXPECT_EQ(std::tie(b.job, b.system, b.usesCTest, b.notes, b.skippedDirs, b.cmakeFiles, b.addedOutside, b.targets, b.hashes),
+              std::tie(r.job, r.system, r.usesCTest, r.notes, r.skippedDirs, r.cmakeFiles, r.addedOutside, r.targets, r.hashes));
+    ASSERT_EQ(b.tests.size(), 1u);
+    const auto& t = b.tests[0];
+    EXPECT_EQ(std::tie(t.file, t.line, t.name, t.framework, t.state, t.evidence), std::tie(r.tests[0].file, r.tests[0].line, r.tests[0].name, r.tests[0].framework, r.tests[0].state, r.tests[0].evidence));
+    for (const char* bad : {"[]", "{\"format\": 2, \"tests\": [], \"files\": {}}", "{\"format\": 1, \"files\": {}}", "{\"format\": 1, \"tests\": []}"}) EXPECT_THROW(Record::fromJson(Json::parse(bad), "x"), CannotCheck) << bad;
+}
+
 TEST(BuildFiles, RanksMentions) {
     TempDir d;
     d.write("CMakeLists.txt", "add_executable(t\n  # old_test.cpp\n  a_test.cpp)\nif(WIN32)\n  my_test(win_test)\nelse()\n  x(\"#\" nix_test.cpp)\nendif()\n");
@@ -238,6 +362,27 @@ TEST(BuildFiles, TheNameOfACMakeFileMayBeInAnotherCase) {
     EXPECT_EQ(BuildFiles(d.path(), {}, {"CMakeLists.txt", "old/CMakeLists.txt"}).find("old/new.cc").kind, Mention::Kind::Nowhere) << "this glob had its chance";
 }
 
+TEST(BuildFiles, ReadsCommentsInBrackets) {
+    TempDir d;
+    d.write("CMakeLists.txt", "add_executable(t a_test.cpp #[[ b_test.cpp ]] c_test.cpp)\n#[==[\nadd_executable(o old_test.cpp)\nadd_subdirectory(old) ]]\n]==]\nadd_executable(u d_test.cpp) #[ e_test.cpp\n"
+                              "message([[ # f_test.cpp ]])\nset(X a[[) # h_test.cpp\nadd_executable(v g_test.cpp)\n");
+    d.write("old/CMakeLists.txt", "add_executable(n net_test.cpp)\n");
+    const BuildFiles b(d.path(), {});
+    for (const auto* f : {"a_test.cpp", "c_test.cpp", "d_test.cpp", "f_test.cpp", "g_test.cpp"}) EXPECT_EQ(b.find(f).kind, Mention::Kind::Conditional) << f;
+    for (const auto* f : {"b_test.cpp", "old_test.cpp", "e_test.cpp", "h_test.cpp"}) EXPECT_EQ(b.find(f).kind, Mention::Kind::Commented) << f;
+    EXPECT_EQ(b.find("old/net_test.cpp").line, "no CMake file adds the directory old, and CMakeLists.txt:4 has it commented out");
+}
+
+// doctest_discover_tests(tests) is about a target and not about the directory.
+TEST(BuildFiles, CommandsForTargetsAddNoDirectory) {
+    for (const std::string command : {"doctest_discover_tests(tests)", "gtest_add_tests(TARGET tests)", "add_custom_command(TARGET tests POST_BUILD COMMAND tests)"}) {
+        TempDir d;
+        d.write("CMakeLists.txt", "string(REPLACE \"\\\"\" \"\" X \"${X}\")\nadd_executable(tests main.cpp)\n" + command + "\n");
+        d.write("tests/CMakeLists.txt", "add_executable(t db_test.cpp)\n");
+        EXPECT_EQ(BuildFiles(d.path(), {}).find("tests/db_test.cpp").kind, Mention::Kind::NotAdded) << command;
+    }
+}
+
 // CMake can only be started there. Without project() it warns and goes on.
 TEST(BuildFiles, ACMakeListsWithNoneAboveItIsAProject) {
     TempDir d;
@@ -257,6 +402,107 @@ TEST(BuildFiles, KnowsMoreBuildSystemsThanItReads) {
         d.write(f, "run test_bessel.cpp ;\n");
         EXPECT_EQ(BuildFiles(d.path(), {}).find("test/test_bessel.cpp").kind, Mention::Kind::OtherBuildSystem) << f;
     }
+}
+
+TEST(BuildFiles, ReadsOnlyTheProjectsOwnFiles) {
+    TempDir d;
+    for (const std::string dir : {".git/", "vendored/", "build/", "own/"}) d.write(dir + "CMakeLists.txt", "add_executable(t " + dir.substr(0, dir.size() - 1) + "_test.cpp)\n");
+    d.write("build/CMakeCache.txt", "");
+    d.write("big.txt", "big_test.cpp\n" + std::string(2'000'000, ' '));
+    d.write("prose.txt", "see own/told_test.cpp for this\n");
+    std::error_code ec;  // Windows may not allow links
+    fs::create_directory_symlink(d.path() / "own", d.path() / "link", ec);
+    fs::create_symlink(d.path() / "own/CMakeLists.txt", d.path() / "own/x.cmake", ec);
+    const BuildFiles b(d.path(), {"vendored"});
+    for (const auto* f : {"x/.git_test.cpp", "x/vendored_test.cpp", "x/build_test.cpp", "x/big_test.cpp", "own/told_test.cpp"}) EXPECT_EQ(b.find(f).kind, Mention::Kind::Nowhere) << f;
+    EXPECT_EQ(b.find("own/own_test.cpp").where, "own/CMakeLists.txt:1");
+}
+
+TEST(BuildFiles, KnowsTheConditionAroundAFile) {
+    TempDir d;
+    d.write("CMakeLists.txt", "if(A)\n  t(a_test.cpp)\nELSEIF (B)\n  t(b_test.cpp)\n  if(C)\n    t(c_test.cpp)\n  endif()\n  t(d_test.cpp)\nelse()\n  t(e_test.cpp)\nendif()\nt(f_test.cpp)\nendif()\nt(g_test.cpp)\n");
+    const BuildFiles b(d.path(), {});
+    const std::map<std::string, std::string> conditions{{"a", "if(A)"}, {"b", "ELSEIF (B)"}, {"c", "if(C)"}, {"d", "ELSEIF (B)"}, {"e", "else of ELSEIF (B)"}, {"f", ""}, {"g", ""}};
+    for (const auto& [name, condition] : conditions) EXPECT_EQ(b.find(name + "_test.cpp").condition, condition) << name;
+}
+
+TEST(BuildFiles, KnowsWhereAGlobLooks) {
+    TempDir d;
+    d.write("CMakeLists.txt", "add_subdirectory(a)\n");
+    d.write("a/CMakeLists.txt", "if(X)\nfile(GLOB A ${CMAKE_SOURCE_DIR}/top/*.cpp ${CMAKE_CURRENT_LIST_DIR}/here/*.cpp ./dot/*.cpp plain/*.cpp ${WHERE}/var_*.cpp one.cpp)\nendif()\n"
+                                "file(GLOB_RECURSE B\n  CONFIGURE_DEPENDS\n  down/*.cc)\naux_source_directory(aux C)\n");
+    const BuildFiles b(d.path(), {});
+    for (const auto* f : {"top/x.cpp", "a/here/x.cpp", "a/dot/x.cpp", "a/plain/x.cpp", "z/var_x.cpp"}) EXPECT_EQ(b.find(f).condition, "if(X)") << f;
+    for (const auto* f : {"a/top/x.cpp", "here/x.cpp", "plain/x.cpp", "a/plain/deep/x.cpp", "C/x.cpp", "a/C/x.cpp", "a/x.cpp"}) EXPECT_EQ(b.find(f).kind, Mention::Kind::Nowhere) << f;
+    EXPECT_EQ(b.find("a/down/1/2/x.cc").where, "a/CMakeLists.txt:4");
+    EXPECT_EQ(b.find("a/aux/x.cpp").where, "a/CMakeLists.txt:7");
+}
+
+TEST(BuildFiles, AGlobForToolsIsFollowedThroughVariables) {
+    const std::string glob = "file(GLOB_RECURSE ALL t/*.cpp)\n";
+    const std::vector<std::pair<std::string, Mention::Kind>> uses{
+        {"add_custom_target(format COMMAND clang-format ${ALL})\n", Mention::Kind::Nowhere},
+        {"set(MORE ${ALL})\nlist(APPEND EVEN_MORE\n  ${MORE})\nmessage(\"${ALL}\")\nexecute_process(COMMAND cppcheck ${EVEN_MORE})\n", Mention::Kind::Nowhere},
+        {"set(MORE ${ALL})\nadd_custom_target(format COMMAND clang-format ${ALL})\nadd_executable(t ${MORE})\n", Mention::Kind::Conditional},
+        {"list(APPEND MORE ${ALL})\nadd_custom_target(format COMMAND clang-format ${ALL})\nadd_executable(t ${MORE})\n", Mention::Kind::Conditional},
+        {"add_custom_target(format COMMAND clang-format ${ALL})\nset(OUT ${ALL} PARENT_SCOPE)\n", Mention::Kind::Conditional},
+        {"message(\"${ALL}\")\n", Mention::Kind::Conditional},
+        {"set(ALL ${ALL} ${ALL})\nadd_executable(t ${ALL})\n", Mention::Kind::Conditional},
+    };
+    for (const auto& [text, kind] : uses) {
+        TempDir d;
+        d.write("CMakeLists.txt", glob + text);
+        EXPECT_EQ(BuildFiles(d.path(), {}).find("t/a.cpp").kind, kind) << text;
+    }
+}
+
+TEST(BuildFiles, AShortNameSaysNothingAboutAFile) {
+    TempDir d;
+    d.write("CMakeLists.txt", "my_test(main)\nmy_test(parser)\nmy_test(tokenizer)\nmy_test(io-file)\nmy_test(${X}/abs_test)\n# parsing tokens with recovery\n# lost_test\n");
+    d.write("list.txt", "tokenized\n");
+    const BuildFiles b(d.path(), {});
+    for (const auto* f : {"t/main.cpp", "t/parser.cpp", "t/tokenized.cpp", "t/recovery.cpp"}) EXPECT_EQ(b.find(f).kind, Mention::Kind::Nowhere) << f;
+    for (const auto* f : {"t/tokenizer.cpp", "t/io-file.cpp", "t/abs_test.cpp"}) EXPECT_EQ(b.find(f).kind, Mention::Kind::Conditional) << f;
+    EXPECT_EQ(b.find("t/lost_test.cpp").where, "CMakeLists.txt:7");
+}
+
+TEST(BuildFiles, PutsFileNamesTogether) {
+    TempDir d;
+    d.write("CMakeLists.txt", "set(NAMES db net)\nadd_executable(t test_${n}.cc x)\nadd_library(ui other.cpp)\n");
+    d.write("sub/CMakeLists.txt", "set(M ${n}_check.cpp io)\n");
+    d.write("sub/io_check.cpp", "");
+    d.write("io_check.cpp", "");
+    const BuildFiles b(d.path(), {});
+    EXPECT_EQ(b.find("test_db.cc").where, "CMakeLists.txt:1");
+    for (const auto* f : {"test_ui.cc", "test_.cc", "test_web.cc", "test_db.cpp", "io_check.cpp"}) EXPECT_EQ(b.find(f).kind, Mention::Kind::Nowhere) << f;
+    EXPECT_EQ(b.find("sub/io_check.cpp").where, "sub/CMakeLists.txt:1");
+}
+
+// my_test(unit/DayTest) compiles unit/DayTest.cpp. The name is short, but the file is there.
+TEST(BuildFiles, AShortNameWithItsFileIsAMention) {
+    TempDir d;
+    d.write("tests/CMakeLists.txt", "my_test(unit/DayTest)\nMy_Test(Clock)\nset(NAMES Plain)\nmessage(Told)\nadd_executable(Target other.cpp)\n# Remark\nmy_test(unit/Away)\nfunction(my_test NAME)\nendfunction()\n");
+    for (const auto* f : {"unit/DayTest.cpp", "Clock.cc", "Plain.cpp", "Told.cpp", "Target.cpp", "Remark.cpp", "deep/unit/Away.cpp"}) d.write(std::string("tests/") + f, "");
+    d.write("Clock.cc", "");
+    const BuildFiles b(d.path(), {});
+    EXPECT_EQ(b.find("tests/unit/DayTest.cpp").where, "tests/CMakeLists.txt:1");
+    EXPECT_EQ(b.find("tests/Clock.cc").where, "tests/CMakeLists.txt:2");
+    for (const auto* f : {"Clock.cc", "tests/Plain.cpp", "tests/Told.cpp", "tests/Target.cpp", "tests/Remark.cpp", "tests/deep/unit/Away.cpp"}) EXPECT_EQ(b.find(f).kind, Mention::Kind::Nowhere) << f;
+}
+
+TEST(BuildFiles, APartOfAFileNameMayBePutTogetherToo) {
+    TempDir d;
+    d.write("CMakeLists.txt", "function(level NAME MODE)\n  set(SUFFIX _level_${NAME}_${MODE})\n  set(ALL ${NAME})\n  add_executable(t${SUFFIX} test/test${SUFFIX}.cpp all_${ALL}.cpp)\nendfunction()\n"
+                              "level(\"OFF\" \"ON\")\n");
+    const BuildFiles b(d.path(), {});
+    EXPECT_EQ(b.find("test/test_level_OFF_ON.cpp").where, "CMakeLists.txt:4");
+    EXPECT_EQ(b.find("all_OFF.cpp").where, "CMakeLists.txt:6") << "known before";
+    for (const auto* f : {"test/test_level_OFF.cpp", "test/test_other.cpp", "all_x_y.cpp"}) EXPECT_EQ(b.find(f).kind, Mention::Kind::Nowhere) << f;
+}
+
+TEST(BuildFiles, OnlyTheFirstArgumentIsTheDirectory) {
+    using V = std::vector<std::string>;
+    EXPECT_EQ(directoriesAddedBy("add_subdirectory(a/b/ ${OUT}/c)\nsubdirs(d e/f\n  ${G})\n# add_subdirectory(no)\ninclude(${X}/cmakelists.txt)\ninclude(${X}/y.cmake)\nadd_subdirectory(${Y_ROOT})\nadd_subdirectory()\n"), (V{"b", "d", "f", "*", "*"}));
 }
 
 TEST(BuildFiles, NoticesCommentedOutFiles) {
