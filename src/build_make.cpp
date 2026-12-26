@@ -139,7 +139,9 @@ private:
         const fs::path here = fs::path(name).parent_path().parent_path();  // the compiler runs in sub/
 
         auto add = [&](const std::string& source, const std::string& object) -> BuildGraph::Object& {
-            auto& o = graph_.objects[object];
+            const auto [it, isNew] = graph_.objects.try_emplace(object);
+            auto& o = it->second;
+            if (!isNew) { o.inputs.push_back(source); return o; }  // its precompiled header has a line too
             o.inputs = {source, name + "/flags.make"};
             o.built = fs::exists(dir_.path / object);
             t.objects.push_back(object);
@@ -182,6 +184,8 @@ private:
             }
 
         for (auto& r : readRules(read(name + "/build.make"))) {
+            if (const auto o = graph_.objects.find(inBuild(r.target)); o != graph_.objects.end())
+                for (const auto& n : r.needs) if (n.find("cmake_pch.") != n.npos) o->second.inputs.push_back(inBuild(n));
             // A link step depends on the makefile it is written in.
             if (std::find(r.needs.begin(), r.needs.end(), name + "/build.make") == r.needs.end() || r.target.find("CMakeRelink.dir") != r.target.npos) continue;
             const auto kind = linkKind(name, r.recipe);
