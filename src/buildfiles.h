@@ -11,11 +11,11 @@ namespace rsnr {
 
 // Where the project's build files name a source file.
 struct Mention {
-    enum class Kind { Nowhere, Commented, OtherBuildSystem, Conditional };
+    enum class Kind { Nowhere, Commented, NotAdded, OtherBuildSystem, Conditional };
     Kind kind = Kind::Nowhere;
     std::string where;      // file:line
     std::string condition;  // enclosing if(...) in CMake, if any
-    std::string line;       // the line itself, for commented-out files: it often says why
+    std::string line;       // commented-out files: the line itself, it often says why. NotAdded: what is missing
 };
 
 class BuildFiles {
@@ -48,6 +48,14 @@ private:
     };
     void readGlobs(const std::string& rel, const std::vector<std::string>& code, const std::vector<std::string>& conditions);
     void read(const std::string& rel, const std::string& text, bool cmake, bool list);
+    struct DirToken { std::string where, command, commented; };  // commented: the line, if it is in a comment
+    struct Loop {  // add_subdirectory(${name})
+        std::string from;     // the directory it is called in, "" for the root
+        std::string pattern;  // the last part of its argument, with * for variables
+        std::string where;
+    };
+    std::string notAdded(const std::string& cmakeFile) const;  // why nothing reaches it, or ""
+    bool reached(const std::string& cmakeFile, std::set<std::string>& seen) const;
     bool aboutAnother(const Token& t, const std::string& sourceFile, bool full) const;
     fs::path root_;
     std::vector<Token> tokens_;
@@ -55,6 +63,9 @@ private:
     std::vector<Glob> globs_;
     bool recursesOnVariable_ = false;  // there is a file(GLOB_RECURSE name ${variable})
     std::vector<Made> made_;
+    std::vector<Loop> loops_;
+    std::map<std::string, std::vector<DirToken>> dirs_;  // words in CMake files that may name a directory, by their last part
+    std::set<std::string> projects_;  // CMake files that call project()
     std::set<std::string> cmakeRead_, targets_;
     std::set<std::string> ownCommands_;  // functions and macros the project defines
 };
