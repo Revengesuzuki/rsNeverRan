@@ -37,7 +37,7 @@ bool isExecutable(const fs::path& p);
 // A private directory for our own scratch files, removed at the end.
 class ScratchDir {
 public:
-    explicit ScratchDir(const std::string& prefix = "rsneverran");
+    explicit ScratchDir(const std::string& prefix = "rsneverran", const fs::path& in = fs::temp_directory_path());
     ~ScratchDir();
     ScratchDir(const ScratchDir&) = delete;
     ScratchDir& operator=(const ScratchDir&) = delete;

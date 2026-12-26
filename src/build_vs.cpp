@@ -2,6 +2,7 @@
 // CMake's Visual Studio generators. The project files say what goes into each target, and
 // MSBuild's CL.read.1.tlog says which files the compiler opened. MSBuild is never started.
 #include <algorithm>
+#include <cstdlib>
 #include <deque>
 #include <set>
 
@@ -212,7 +213,10 @@ private:
             auto& o = graph_.objects[to];
             o.inputs = {from};
             o.built = fs::exists(dir_.path / to);
-            if (const auto r = reads.find(oneSpelling(dir_.path / from)); r != reads.end()) o.reads = r->second;
+            const std::string known = oneSpelling(dir_.path / from);
+            for (const auto& d : notRecorded_)
+                if (o.built && startsWith(known, d)) throw CannotCheck("Visual Studio does not record what it reads in " + d + ", so a project there cannot be checked. Move it or use Ninja");
+            if (const auto r = reads.find(known); r != reads.end()) o.reads = r->second;
             p.objects.push_back(to);
             inputs.push_back(to);
         }
@@ -262,6 +266,16 @@ private:
         }
         return reads;
     }
+    // MSBuild leaves out what lies in these directories, because compilers put their own files there.
+    // Without the headers a changed one would go unnoticed.
+    static std::vector<std::string> notRecorded() {
+        std::vector<std::string> v;
+#ifdef _WIN32
+        for (const char* name : {"TEMP", "TMP", "LOCALAPPDATA", "APPDATA", "ProgramData"}) if (const char* d = std::getenv(name); d && *d) v.push_back(oneSpelling(d) + "/");
+#endif
+        return v;
+    }
+
     // The project and the log may disagree about C:/Users/RUNNER~1 and C:/Users/runneradmin.
     static std::string oneSpelling(const fs::path& p) {
         std::error_code ec;
@@ -288,6 +302,7 @@ private:
 
     BuildDir dir_;
     FileTimes times_;
+    const std::vector<std::string> notRecorded_ = notRecorded();
     std::string configuration_;
     BuildGraph graph_;
     std::map<std::string, std::pair<std::string, std::string>> texts_;  // folded name -> name, text
