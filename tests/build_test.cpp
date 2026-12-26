@@ -24,7 +24,8 @@ protected:
     }
     static std::string gtest(const std::string& body) { return "#include <gtest/gtest.h>\n" + body; }
 
-    static bool several() { return GetParam() == "Ninja Multi-Config"; }
+    static bool visualStudio() { return startsWith(GetParam(), "Visual Studio"); }
+    static bool several() { return GetParam() == "Ninja Multi-Config" || visualStudio(); }
     // Where a program is, seen from the build directory.
     static std::string program(const std::string& name) { return several() ? "Debug/" + name : name; }
 
@@ -32,13 +33,14 @@ protected:
         std::vector<std::string> a{RSNR_CMAKE, "-S", "src", "-B", build, "-G", GetParam()};
         if (!several()) a.push_back("-DCMAKE_BUILD_TYPE=Debug");
 #ifndef __APPLE__  // a bare compiler path loses the SDK there
-        a.push_back("-DCMAKE_CXX_COMPILER=" RSNR_CXX);
+        if (!visualStudio()) a.push_back("-DCMAKE_CXX_COMPILER=" RSNR_CXX);
 #endif
         a.insert(a.end(), extra.begin(), extra.end());
         return run(a, dir.path()).code == 0;
     }
     bool make(const std::string& build = "b", const std::string& target = "all") {
-        return run({RSNR_CMAKE, "--build", build, "--config", "Debug", "--target", target}, dir.path(), std::chrono::seconds(300)).code == 0;
+        const std::string name = target == "all" && visualStudio() ? "ALL_BUILD" : target;
+        return run({RSNR_CMAKE, "--build", build, "--config", "Debug", "--target", name}, dir.path(), std::chrono::seconds(300)).code == 0;
     }
     int record(const std::string& build = "b", std::vector<std::string> extra = {}) {
         std::vector<std::string> a{RSNR_PROGRAM, "record", "--build", build, "--job", build, "-o", build + ".json"};
@@ -517,14 +519,72 @@ static std::vector<std::string> generators() {
 #ifdef RSNR_MAKEFILES
     v.push_back(RSNR_MAKEFILES);
 #endif
+#ifdef RSNR_VISUAL_STUDIO
+    v.push_back(RSNR_VISUAL_STUDIO);
+#endif
     return v;
 }
-INSTANTIATE_TEST_SUITE_P(With, SeveralConfigurations, ::testing::Values("Ninja Multi-Config"));
+static std::vector<std::string> multiConfigGenerators() {
+    std::vector<std::string> v;
+    for (auto& g : generators()) if (g == "Ninja Multi-Config" || startsWith(g, "Visual Studio")) v.push_back(g);
+    return v;
+}
+INSTANTIATE_TEST_SUITE_P(With, SeveralConfigurations, ::testing::ValuesIn(multiConfigGenerators()));
 INSTANTIATE_TEST_SUITE_P(With, Project, ::testing::ValuesIn(generators()), [](const auto& i) {
     std::string name;
     for (char c : i.param) if (std::isalnum(static_cast<unsigned char>(c))) name += c;
     return name;
 });
+
+// Two old ways to answer --list-test-cases: up to 2.2 there was no XML, up to 2.3.5 no file and line in it.
+TEST_P(Project, OldDoctestListsNamesOnly) {
+    cmakeLists(R"(
+add_library(lib STATIC lost.cpp)
+add_executable(text t.cpp)
+target_link_libraries(text lib)
+add_test(NAME text COMMAND text)
+add_executable(xml x.cpp)
+target_compile_definitions(xml PRIVATE XML)
+add_test(NAME xml COMMAND xml)
+)");
+    write("doctest.h", R"(#include <cstdio>
+#include <cstring>
+#include <vector>
+inline std::vector<const char*>& names() { static std::vector<const char*> v; return v; }
+struct Case { Case(const char* n) { names().push_back(n); } };
+#define JOIN_(a, b) a##b
+#define JOIN(a, b) JOIN_(a, b)
+#define TEST_CASE(n) static Case JOIN(c, __LINE__)(n); void JOIN(f, __LINE__)()
+#define SCENARIO(n) TEST_CASE("  Scenario: " n)
+#define TEST_CASE_TEMPLATE(n, T, ...) static Case JOIN(c, __LINE__)(n "<int>"); template <class T> void JOIN(f, __LINE__)()
+#ifdef DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+int main(int n, char** arg) {
+    bool list = false;
+    for (int i = 1; i < n; ++i) list |= !std::strcmp(arg[i], "--dt-list-test-cases");
+    if (!list) return 1;
+#ifdef XML
+    std::puts("<?xml version=\"1.0\"?>\n<doctest binary=\"x\">");
+    for (auto c : names()) std::printf("  <TestCase name=\"%s\"/>\n", std::strstr(c, "<int>") ? "typed&lt;int>" : c);
+    std::puts("</doctest>");
+#else
+    std::puts("[doctest] listing all test case names\n===============");
+    for (auto c : names()) std::puts(c);
+    std::puts("===============\n[doctest] unskipped test cases passing the current filters: 3");
+#endif
+}
+#endif
+)");
+    const std::string main = "#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN\n#include \"doctest.h\"\n";
+    write("t.cpp", main + "TEST_CASE(\"plain\") {}\nSCENARIO(\"story\") {}\nTEST_CASE_TEMPLATE(\"typed\", T, int) {}\n");
+    write("x.cpp", main + "TEST_CASE(\"plain x\") {}\nSCENARIO(\"story x\") {}\nTEST_CASE_TEMPLATE(\"typed\", T, int) {}\n");
+    write("lost.cpp", "#include \"doctest.h\"\nTEST_CASE(\"lost\") {}\nSCENARIO(\"lost story\") {}\n");
+    ASSERT_TRUE(configure());
+    ASSERT_TRUE(make());
+    ASSERT_EQ(record(), 0);
+    EXPECT_EQ(report(), 1);
+    EXPECT_EQ(causes, (Causes{{"lost", "not-linked"}, {"Scenario: lost story", "not-linked"}})) << text;
+    EXPECT_EQ(seen, 6);
+}
 
 #ifdef RSNR_HAVE_DOCTEST
 TEST_P(Project, Doctest) {
@@ -610,6 +670,105 @@ BOOST_DATA_TEST_CASE(data, ut::data::xrange(2)) { (void)sample; }
     EXPECT_EQ(seen, 7);
 }
 #endif
+
+// The project files and logs as CMake 4.5 and Visual Studio 2026 write them, cut down. This runs on every system.
+class VisualStudioFiles : public ::testing::Test {
+protected:
+    void SetUp() override {
+        root = fs::canonical(dir.path()).generic_string();
+        dir.write("b/CMakeFiles/TargetDirectories.txt", root + "/b/CMakeFiles/ALL_BUILD.dir\n" + root + "/b/CMakeFiles/t.dir\n" + root + "/b/CMakeFiles/sh.dir\n" + root + "/b/CMakeFiles/ob.dir\n" +
+                                                            root + "/b/sub/CMakeFiles/st.dir\n" + root + "/b/CMakeFiles/off.dir\n" + root + "/b/CMakeFiles/RUN_TESTS.dir\n");
+        for (const std::string source : {"CMakeLists.txt", "t.cpp", "x/t.cpp", "h.h", "sh.cpp", "ob.cpp", "in & out.cpp", "c.c", "u.cpp", "off.cpp", "release.cpp"}) dir.write("s/" + source, "");
+        dir.write("b/unity_0_cxx.cxx", "");
+        const std::string s = root + "/s/";
+        project("ALL_BUILD", "Utility", "", "", "<ProjectReference Include=\"" + root + "/b/t.vcxproj\">\n</ProjectReference>\n");
+        project("t", "Application", ".exe", "Debug\\sh.lib;$(Configuration)\\st.lib;kernel32.lib;%(AdditionalDependencies)",
+                "<ClCompile Include=\"" + s + "t.cpp\" />\n<ClCompile Include=\"" + s + "x/t.cpp\">\n<ObjectFileName>$(IntDir)x/t.cpp.obj</ObjectFileName>\n</ClCompile>\n"
+                "<Object Include=\"" + root + "/b/ob.dir/$(Configuration)/ob.obj\" />\n"
+                "<ClCompile Include=\"" + s + "release.cpp\">\n<ExcludedFromBuild Condition=\"'$(Configuration)|$(Platform)'=='Debug|x64'\">true</ExcludedFromBuild>\n</ClCompile>\n"
+                "<ProjectReference Include=\"" + root + "/b/sh.vcxproj\" />\n<ProjectReference Include=\"" + root + "/b/ob.vcxproj\" />\n<ProjectReference Include=\"" + root + "/b/sub/st.vcxproj\" />\n");
+        project("sh", "DynamicLibrary", ".dll", "kernel32.lib", "<ClCompile Include=\"" + s + "sh.cpp\" />\n");
+        project("ob", "StaticLibrary", ".lib", "", "<ClCompile Include=\"" + s + "ob.cpp\" />\n", "ob.dir\\Debug\\");
+        project("sub/st", "StaticLibrary", ".lib", "", "<ClCompile Include=\"" + s + "in &amp; out.cpp\" />\n<ClCompile Include=\"" + s + "c.c\" />\n"
+                "<ClCompile Include=\"" + root + "/b/unity_0_cxx.cxx\" IncludeInUnityFile=\"false\" CustomUnityFile=\"true\">\n</ClCompile>\n"
+                "<ClCompile Include=\"" + s + "u.cpp\" IncludeInUnityFile=\"true\" CustomUnityFile=\"true\">\n</ClCompile>\n");
+        project("off", "Application", ".exe", "", "<ClCompile Include=\"" + s + "off.cpp\" />\n");
+        dir.write("b/CMakeFiles/generate.stamp.list", root + "/b/CMakeFiles/generate.stamp\n");
+        dir.write("b/CMakeFiles/generate.stamp.depend", "# CMake generation dependency list for this directory.\n" + s + "CMakeLists.txt\n");
+        dir.write("b/CMakeFiles/generate.stamp", "# CMake generation timestamp file for this directory.\n");
+        log("t.dir/Debug/t.tlog", "^" + s + "t.cpp|" + s + "x/t.cpp\n" + s + "h.h\n^" + s + "t.cpp\n//?/" + s + "own.h\n");
+        dir.write("s/own.h", "");
+        log("sub/st.dir/Debug/a_target.7C953F87.tlog", "^" + root + "/b/unity_0_cxx.cxx\n" + s + "u.cpp\n");
+        for (const std::string o : {"t.dir/Debug/t.obj", "t.dir/Debug/x/t.cpp.obj", "sh.dir/Debug/sh.obj", "ob.dir/Debug/ob.obj", "sub/st.dir/Debug/in & out.obj", "sub/st.dir/Debug/c.obj", "sub/st.dir/Debug/unity_0_cxx.obj"}) dir.write("b/" + o, "");
+        for (const std::string l : {"Debug/sh.lib", "Debug/sh.dll", "Debug/st.lib", "Debug/t.exe"}) dir.write("b/" + l, "");
+    }
+
+    // Everything twice, once per configuration.
+    void project(const std::string& name, const std::string& type, const std::string& ext, const std::string& needs, const std::string& items, std::string out = "") {
+        const std::string own = name.substr(name.rfind('/') + 1);
+        std::string text = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<Project>\n<ItemGroup Label=\"ProjectConfigurations\">\n";
+        for (const std::string c : {"Debug", "Release"}) text += "<ProjectConfiguration Include=\"" + c + "|x64\">\n<Configuration>" + c + "</Configuration>\n</ProjectConfiguration>\n";
+        text += "</ItemGroup>\n";
+        for (const std::string c : {"Debug", "Release"}) {
+            const std::string when = " Condition=\"'$(Configuration)|$(Platform)'=='" + c + "|x64'\"";
+            text += "<PropertyGroup" + when + " Label=\"Configuration\">\n<ConfigurationType>" + type + "</ConfigurationType>\n</PropertyGroup>\n<PropertyGroup>\n<OutDir" + when + ">" +
+                    (out.empty() ? root + "/b/" + c + "\\" : out) + "</OutDir>\n<IntDir" + when + ">" + own + ".dir\\" + c + "\\</IntDir>\n<TargetName" + when + ">" + own + "</TargetName>\n<TargetExt" + when +
+                    ">" + ext + "</TargetExt>\n</PropertyGroup>\n<ItemDefinitionGroup" + when + ">\n<ClCompile>\n<ObjectFileName>$(IntDir)</ObjectFileName>\n</ClCompile>\n<Link>\n<AdditionalDependencies>" + needs +
+                    "</AdditionalDependencies>\n<ImportLibrary>" + root + "/b/" + c + "/" + own + ".lib</ImportLibrary>\n</Link>\n</ItemDefinitionGroup>\n";
+        }
+        dir.write("b/" + name + ".vcxproj", text + "<ItemGroup>\n" + items + "</ItemGroup>\n<ItemGroup />\n</Project>\n");
+    }
+    void log(const std::string& where, const std::string& text) {
+        std::string wide = "\xff\xfe";
+        for (char c : text) { wide += c; wide += '\0'; }
+        dir.write("b/" + where + "/CL.read.1.tlog", wide);
+    }
+    std::unique_ptr<BuildSystem> open(const std::string& configuration = "") {
+        return openVisualStudio({fs::canonical(dir.path() / "b"), root + "/b", "Visual Studio 18 2026", "", "cmake", configuration});
+    }
+    void age(const std::string& file, int seconds) { fs::last_write_time(dir.path() / file, fs::last_write_time(dir.path() / file) - std::chrono::seconds(seconds)); }
+
+    TempDir dir;
+    std::string root;
+};
+
+TEST_F(VisualStudioFiles, GiveTheSameGraphAsTheOthers) {
+    using V = std::vector<std::string>;
+    const auto build = open();
+    EXPECT_EQ(build->configuration(), "Debug");
+    const BuildGraph g = build->graph();
+    V objects, linked;
+    for (const auto& [o, how] : g.objects) if (how.built) objects.push_back(o);
+    for (const auto& [l, _] : g.linked) linked.push_back(l);
+    EXPECT_EQ(objects, (V{"ob.dir/Debug/ob.obj", "sh.dir/Debug/sh.obj", "sub/st.dir/Debug/in & out.obj", "sub/st.dir/Debug/unity_0_cxx.obj", "t.dir/Debug/t.obj", "t.dir/Debug/x/t.cpp.obj"}));
+    EXPECT_FALSE(g.objects.at("off.dir/Debug/off.obj").built);
+    EXPECT_EQ(g.objects.size(), objects.size() + 1);
+    EXPECT_EQ(linked, (V{"Debug/off.exe", "Debug/sh.dll", "Debug/sh.lib", "Debug/st.lib", "Debug/t.exe"}));
+    EXPECT_EQ(g.linked.at("Debug/t.exe").inputs, (V{"t.dir/Debug/t.obj", "t.dir/Debug/x/t.cpp.obj", "ob.dir/Debug/ob.obj", "Debug/sh.lib", "Debug/st.lib", "kernel32.lib"}));
+    EXPECT_EQ(g.linked.at("Debug/st.lib").kind, BuildGraph::Kind::StaticLibrary);
+    EXPECT_EQ(g.linked.at("Debug/sh.lib").kind, BuildGraph::Kind::SharedLibrary);
+    auto names = [](V files) { for (auto& f : files) f = f.substr(f.rfind('/') + 1); return files; };
+    EXPECT_EQ(names(g.objects.at("t.dir/Debug/t.obj").reads), (V{"h.h", "own.h"}));
+    EXPECT_EQ(names(g.objects.at("t.dir/Debug/x/t.cpp.obj").reads), V{"h.h"});
+    EXPECT_EQ(names(g.objects.at("sub/st.dir/Debug/unity_0_cxx.obj").reads), V{"u.cpp"});
+    EXPECT_EQ(names(g.cmakeFiles), V{"CMakeLists.txt"});
+}
+
+TEST_F(VisualStudioFiles, TellWhetherTheBuildIsFinished) {
+    EXPECT_NO_THROW(open()->requireFinished({}));
+    EXPECT_THROW(open("Release")->requireFinished({}), CannotCheck);
+    EXPECT_THROW(open("Fast"), CannotCheck);
+    EXPECT_NO_THROW(open()->requireFinished({"Debug/t.exe"}));
+    EXPECT_THROW(open()->requireFinished({"Debug/off.exe"}), CannotCheck) << "not part of ALL_BUILD";
+    for (const std::string file : {"b/sub/st.dir/Debug/c.obj", "b/Debug/t.exe", "b/sh.dir/Debug/sh.obj", "b/CMakeFiles/generate.stamp"}) {
+        age(file, 100);
+        EXPECT_THROW(open()->requireFinished({}), CannotCheck) << file;
+        age(file, -100);
+        EXPECT_NO_THROW(open()->requireFinished({})) << file;
+    }
+    fs::remove(dir.path() / "s/own.h");
+    EXPECT_THROW(open()->requireFinished({}), CannotCheck) << "a header is gone";
+}
 
 TEST(Depfiles, ListWhatTheCompilerRead) {
     using V = std::vector<std::string>;

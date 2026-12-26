@@ -26,11 +26,24 @@ else()
   find_program(RSNR_MAKE NAMES make gmake)
 endif()
 
-# make, Catch2, doctest and (on Linux) Boost are only needed by one group of tests each. They fail,
-# not skip, when CI asks for them and one is missing.
+# make, Catch2, doctest and Boost are only needed by one group of tests each. They fail, not skip,
+# when CI asks for them and one is missing.
 option(RSNR_REQUIRE_ALL "Fail when one of them is not installed" OFF)
 if(RSNR_MAKE OR RSNR_REQUIRE_ALL)
   target_compile_definitions(rsnr_tests PRIVATE RSNR_MAKEFILES="${RSNR_MAKEFILES}")
+endif()
+# And with Visual Studio's own generator, by the version of the developer prompt.
+if(MSVC)
+  set(RSNR_VS_16 "Visual Studio 16 2019")
+  set(RSNR_VS_17 "Visual Studio 17 2022")
+  set(RSNR_VS_18 "Visual Studio 18 2026")
+  string(REGEX REPLACE "\\..*" "" RSNR_VS "$ENV{VisualStudioVersion}")
+  set(RSNR_VS "${RSNR_VS_${RSNR_VS}}")
+  if(RSNR_VS)
+    target_compile_definitions(rsnr_tests PRIVATE RSNR_VISUAL_STUDIO="${RSNR_VS}")
+  elseif(RSNR_REQUIRE_ALL)
+    message(FATAL_ERROR "Unknown Visual Studio version \"$ENV{VisualStudioVersion}\"")
+  endif()
 endif()
 find_package(Catch2 3 QUIET)
 if(Catch2_FOUND OR RSNR_REQUIRE_ALL)
@@ -44,7 +57,7 @@ if(POLICY CMP0167)
   cmake_policy(SET CMP0167 NEW)
 endif()
 find_package(Boost QUIET)
-if(Boost_FOUND OR (RSNR_REQUIRE_ALL AND CMAKE_SYSTEM_NAME STREQUAL "Linux"))
+if(Boost_FOUND OR RSNR_REQUIRE_ALL)
   target_compile_definitions(rsnr_tests PRIVATE RSNR_HAVE_BOOST)
 endif()
 

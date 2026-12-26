@@ -68,7 +68,7 @@ TEST_F(Merge, ABuildWithoutAnyTestIsNotAPass) {
     dir.write("CMakeLists.txt", "if(BUILD_TESTING)\n  add_executable(t t.cpp)\nendif()\n");
     const auto r = report({record("no-tests", State::NotCompiled)});
     EXPECT_EQ(r.exitCode(), 2);
-    EXPECT_NE(asText(r, false).find("were the tests built?"), std::string::npos);
+    EXPECT_NE(asText(r, false).find("check that the tests were built"), std::string::npos);
 }
 
 TEST_F(Merge, UnclearIsNotAPass) {
