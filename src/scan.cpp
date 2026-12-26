@@ -321,6 +321,25 @@ std::vector<std::string> submodulePaths(const fs::path& root) {
     return v;
 }
 
+// Directories without a single file of the repository, such as packages that CMake downloaded into the
+// source tree. Empty if this is no Git checkout.
+std::set<std::string> ignoredByGit(const fs::path& root) {
+    std::set<std::string> v;
+    const auto r = run({"git", "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"}, root, std::chrono::seconds(60));
+    if (!r.started || r.code != 0) return v;
+    for (std::size_t at = 0, end; (end = r.out.find('\0', at)) != r.out.npos; at = end + 1)
+        if (std::string p = r.out.substr(at, end - at); endsWith(p, "/")) v.insert(p.substr(0, p.size() - 1));
+    if (v.count(".") || v.count("")) v.clear();  // the whole directory is ignored, so that says nothing
+    return v;
+}
+
+bool holdsCxx(const fs::path& dir) {
+    std::error_code ec;
+    for (fs::recursive_directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end; it.increment(ec))
+        if (cxxFile(it->path())) return true;
+    return false;
+}
+
 // "x.h" in a/b.cpp means a/x.h if there is one.
 std::string besideIncluder(const std::string& includer, const std::string& inc) {
     return (fs::path(includer).parent_path() / inc).lexically_normal().generic_string();
@@ -409,9 +428,11 @@ bool wildcardMatch(std::string_view pat, std::string_view s) {
 std::vector<std::string> includersOf(const SourceTree& tree, const std::string& file) {
     const std::string base = file.substr(file.rfind('/') + 1);
     std::vector<std::string> v;
-    for (const auto& [name, f] : tree.files) {
+    const auto candidates = tree.includers.find(base);
+    if (candidates == tree.includers.end()) return v;
+    for (const auto& name : candidates->second) {
         if (name == file) continue;
-        for (const auto& inc : f.includes) {
+        for (const auto& inc : tree.files.at(name).includes) {
             if (!endsWith(inc, base)) continue;
             if (const std::string beside = besideIncluder(name, inc); beside == file) { v.push_back(name); break; }
             else if (tree.files.count(beside)) continue;
@@ -438,6 +459,7 @@ SourceTree scanTree(const fs::path& root, const ScanOptions& options) {
     const std::set<std::string> keep(options.include.begin(), options.include.end());
     std::set<std::string> modules;
     for (auto& m : submodulePaths(root)) modules.insert(m);
+    const std::set<std::string> ignored = options.guessVendored ? ignoredByGit(root) : std::set<std::string>{};
 
     for (auto it = fs::recursive_directory_iterator(root, fs::directory_options::skip_permission_denied); it != fs::recursive_directory_iterator(); ++it) {
         const auto rel = it->path().lexically_relative(root).generic_string();
@@ -449,7 +471,10 @@ SourceTree scanTree(const fs::path& root, const ScanOptions& options) {
             const auto name = it->path().filename().string();
             const bool foreign = options.guessVendored && (modules.count(rel) || (vendoredName(name) && !ownTestsInFrameworkDir(it->path())));
             if (name == ".git" || it->path() == options.skip || fs::exists(it->path() / "CMakeCache.txt")) it.disable_recursion_pending();
-            else if (drop.count(rel) || (foreign && !keep.count(rel))) {
+            else if (ignored.count(rel) && !keep.count(rel) && !drop.count(rel) && !foreign) {
+                if (holdsCxx(it->path())) tree.skippedDirs.push_back(rel);
+                it.disable_recursion_pending();
+            } else if (drop.count(rel) || (foreign && !keep.count(rel))) {
                 tree.skippedDirs.push_back(rel);
                 it.disable_recursion_pending();
             }
@@ -461,6 +486,10 @@ SourceTree scanTree(const fs::path& root, const ScanOptions& options) {
         if (!f.tests.empty()) f.hash = textHash(text);
         tree.files.emplace(rel, std::move(f));
     }
+
+    for (const auto& [name, f] : tree.files)
+        for (const auto& inc : f.includes)
+            if (auto& v = tree.includers[inc.substr(inc.rfind('/') + 1)]; v.empty() || v.back() != name) v.push_back(name);
 
     const IncludeGraph graph(tree.files);
     for (auto& [name, f] : tree.files) {
@@ -476,6 +505,7 @@ SourceTree scanTree(const fs::path& root, const ScanOptions& options) {
                 todo.pop_front();
             }
         }
+        f.reachesOwnMacro = own;
         for (auto& t : f.tests) {
             if (t.framework == Framework::BoostTest) continue;  // the macro says it
             // A project that defines its own TEST() and never reaches a framework is not ours to judge.

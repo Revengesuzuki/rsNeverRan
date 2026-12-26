@@ -132,6 +132,10 @@ BuildFiles::BuildFiles(const fs::path& root, const std::vector<std::string>& ski
         if (list && it->file_size() > 2'000'000) continue;
         if (cmake || list || otherBuildFile(name)) read(rel, readFile(it->path()), cmake, list);
     }
+    for (std::size_t i = 0; i < tokens_.size(); ++i) {
+        byText_[tokens_[i].text].push_back(i);
+        byPath_[tokens_[i].path].push_back(i);
+    }
 }
 
 void BuildFiles::read(const std::string& rel, const std::string& text, bool cmake, bool list) {
@@ -189,6 +193,27 @@ void BuildFiles::read(const std::string& rel, const std::string& text, bool cmak
 void BuildFiles::readGlobs(const std::string& rel, const std::vector<std::string>& code, const std::vector<std::string>& conditions) {
     static const std::regex start(R"(\b(file\s*\(\s*GLOB(_RECURSE)?|aux_source_directory\s*\()\s*(.*))", std::regex::icase);
     const std::string dir = rel.find('/') == rel.npos ? "" : rel.substr(0, rel.rfind('/') + 1);
+    auto add = [&](std::string p, bool recursive, std::size_t n, const std::string& command) {
+        static const std::regex root(R"(^\$\{(CMAKE_SOURCE_DIR|PROJECT_SOURCE_DIR|[A-Za-z0-9_]+_SOURCE_DIR)\}/)"), here(R"(^(\$\{CMAKE_CURRENT_(SOURCE|LIST)_DIR\}/|\./))"), var(R"(\$\{[^}]*\})");
+        if (std::regex_search(p, here)) p = dir + std::regex_replace(p, here, "");
+        else if (std::regex_search(p, root)) p = std::regex_replace(p, root, "");
+        else if (p[0] != '$' && p[0] != '/') p = dir + p;
+        const bool placed = p[0] != '$' && command.empty();
+        p = std::regex_replace(p, var, "*");
+        // "${dir}/*.*" could mean any file of any directory. It is no sign of this one.
+        static const std::regex sources(R"([^/]*\.(c|cc|cpp|cxx|c\+\+|C|h|hpp|cu|mm|c\*|\[[^\]]*\][a-z+]*)$)");
+        if (placed || std::regex_search(p, sources)) globs_.push_back({p, recursive, rel + ":" + std::to_string(n + 1), conditions[n], command});
+    };
+    // my_tests(name SOURCES "net/*.cpp"), where my_tests() hands its arguments to file(GLOB).
+    CallTracker tracker;
+    for (std::size_t n = 0; n < code.size(); ++n) {
+        const auto commands = tracker.commands(code[n]);
+        for (auto star = code[n].find('*'); star != std::string::npos; star = code[n].find('*', star)) {
+            const auto from = code[n].find_last_of(" \t\"(;", star) + 1, to = std::min(code[n].find_first_of(" \t\");", star), code[n].size());
+            if (!commands[star].empty() && commands[star] != "file") add(code[n].substr(from, to - from), false, n, commands[star]);
+            star = to;
+        }
+    }
     for (std::size_t n = 0; n < code.size(); ++n) {
         std::smatch m;
         if (!std::regex_search(code[n], m, start)) continue;
@@ -207,17 +232,9 @@ void BuildFiles::readGlobs(const std::string& rel, const std::vector<std::string
             if (aux ? w != 0 : w == 0) continue;  // the output variable
             std::string p = words[w];
             if (aux) p += "/*";
+            if (m[2].matched && startsWith(p, "${") && p.find('}') == p.size() - 1) recursesOnVariable_ = true;
             if (p.find('*') == p.npos) continue;
-            static const std::regex root(R"(^\$\{(CMAKE_SOURCE_DIR|PROJECT_SOURCE_DIR|[A-Za-z0-9_]+_SOURCE_DIR)\}/)"), here(R"(^(\$\{CMAKE_CURRENT_(SOURCE|LIST)_DIR\}/|\./))"), var(R"(\$\{[^}]*\})");
-            if (std::regex_search(p, here)) p = dir + std::regex_replace(p, here, "");
-            else if (std::regex_search(p, root)) p = std::regex_replace(p, root, "");
-            else if (p[0] != '$' && p[0] != '/') p = dir + p;
-            const bool placed = p[0] != '$';
-            p = std::regex_replace(p, var, "*");
-            // "${dir}/*.*" could mean any file of any directory. It is no sign of this one.
-            static const std::regex sources(R"([^/]*\.(c|cc|cpp|cxx|c\+\+|C|h|hpp|cu|mm|c\*|\[[^\]]*\][a-z+]*)$)");
-            if (!placed && !std::regex_search(p, sources)) continue;
-            globs_.push_back({p, m[2].matched, rel + ":" + std::to_string(n + 1), conditions[n]});
+            add(p, m[2].matched, n, "");
         }
     }
 }
@@ -237,10 +254,14 @@ Mention BuildFiles::find(const std::string& sourceFile) const {
     const std::string stem = base.substr(0, base.rfind('.'));
     // "main" or "tests" says nothing about this file; "db_recovery_test" does.
     const bool useStem = stem.find('_') != stem.npos || stem.find('-') != stem.npos || stem.size() >= 8;
+    std::vector<std::size_t> named;
+    for (const auto& text : {base, useStem ? stem : base}) if (const auto it = byText_.find(text); it != byText_.end()) named.insert(named.end(), it->second.begin(), it->second.end());
+    std::sort(named.begin(), named.end());
     Mention best;
-    for (const auto& t : tokens_) {
+    for (const std::size_t i : named) {
+        const Token& t = tokens_[i];
         const bool full = t.text == base;
-        if (!full && (t.list || !(useStem && t.text == stem))) continue;
+        if (!full && t.list) continue;
         // Prose in a comment may use the stem as a plain word.
         if (t.commented && t.list) continue;
         if (t.commented && !full && stem.find('_') == stem.npos) continue;
@@ -255,14 +276,17 @@ Mention BuildFiles::find(const std::string& sourceFile) const {
         if (base.size() <= m.prefix.size() + m.suffix.size() || !startsWith(base, m.prefix) || !endsWith(base, m.suffix)) continue;
         const std::string name = base.substr(m.prefix.size(), base.size() - m.prefix.size() - m.suffix.size());
         if (aboutAnother({base, base, m.where, "", "", false, true, false, ""}, sourceFile, true)) continue;
-        for (const auto& t : tokens_)
-            if (t.cmake && !t.commented && t.path == name && (lists.count(t.command) || ownCommands_.count(t.command))) return {Mention::Kind::Conditional, t.where, t.condition, ""};
+        const auto known = byPath_.find(name);
+        if (known == byPath_.end()) continue;
+        for (const std::size_t i : known->second)
+            if (const Token& t = tokens_[i]; t.cmake && !t.commented && (lists.count(t.command) || ownCommands_.count(t.command))) return {Mention::Kind::Conditional, t.where, t.condition, ""};
     }
     for (const auto& g : globs_) {
         if (cmakeRead_.count(g.where.substr(0, g.where.rfind(':'))) && g.condition.empty()) continue;
+        if (!g.command.empty() && !ownCommands_.count(g.command)) continue;
         // * must not cross a directory, except in GLOB_RECURSE.
         const bool sameDepth = std::count(g.pattern.begin(), g.pattern.end(), '/') == std::count(sourceFile.begin(), sourceFile.end(), '/');
-        if ((sameDepth || g.recursive) && wildcardMatch(g.pattern, sourceFile)) return {Mention::Kind::Conditional, g.where, g.condition, ""};
+        if ((sameDepth || g.recursive || (!g.command.empty() && recursesOnVariable_)) && wildcardMatch(g.pattern, sourceFile)) return {Mention::Kind::Conditional, g.where, g.condition, ""};
     }
     return best;
 }

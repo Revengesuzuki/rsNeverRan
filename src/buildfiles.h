@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include <map>
 #include <set>
 #include <string>
 #include <vector>
@@ -39,6 +40,7 @@ private:
         std::string pattern;  // relative to the root
         bool recursive = false;
         std::string where, condition;
+        std::string command;  // the pattern is an argument of this command and not of file(GLOB)
     };
     struct Made {  // "${name}_test.cpp": a file name put together in CMake
         std::string prefix, suffix;
@@ -49,7 +51,9 @@ private:
     bool aboutAnother(const Token& t, const std::string& sourceFile, bool full) const;
     fs::path root_;
     std::vector<Token> tokens_;
+    std::map<std::string, std::vector<std::size_t>> byText_, byPath_;  // where they are in tokens_
     std::vector<Glob> globs_;
+    bool recursesOnVariable_ = false;  // there is a file(GLOB_RECURSE name ${variable})
     std::vector<Made> made_;
     std::set<std::string> cmakeRead_, targets_;
     std::set<std::string> ownCommands_;  // functions and macros the project defines

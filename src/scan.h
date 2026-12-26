@@ -37,6 +37,7 @@ struct ScannedFile {
     std::vector<SourceTest> tests;
     std::vector<std::string> includes;
     bool definesTestMacro = false;
+    bool reachesOwnMacro = false;  // it, or a file it includes, defines TEST() or the like
     std::string hash;
 };
 
@@ -47,12 +48,13 @@ struct ScanOptions {
     std::vector<std::string> exclude;  // directories relative to the root
     std::vector<std::string> include;  // keep these even if they look vendored
     fs::path skip;                     // a build directory inside the source tree
-    bool guessVendored = true;         // leave out third_party and the like, and submodules
+    bool guessVendored = true;         // leave out third_party and the like, submodules and what Git ignores
 };
 
 struct SourceTree {
     std::map<std::string, ScannedFile> files;  // every C++ file, keyed by relative path
-    std::vector<std::string> skippedDirs;      // vendored code and submodules
+    std::map<std::string, std::vector<std::string>> includers;  // by the last part of what they include
+    std::vector<std::string> skippedDirs;      // vendored code, submodules and what Git ignores
     std::size_t testCount(Framework f) const;
 };
 
