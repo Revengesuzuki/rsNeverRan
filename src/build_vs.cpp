@@ -212,8 +212,7 @@ private:
             auto& o = graph_.objects[to];
             o.inputs = {from};
             o.built = fs::exists(dir_.path / to);
-            const fs::path spelled = forward(unescaped(source));
-            if (const auto r = reads.find(foldCase((spelled.is_absolute() ? spelled : dir_.path / from).lexically_normal().generic_string())); r != reads.end()) o.reads = r->second;
+            if (const auto r = reads.find(oneSpelling(dir_.path / from)); r != reads.end()) o.reads = r->second;
             p.objects.push_back(to);
             inputs.push_back(to);
         }
@@ -254,7 +253,7 @@ private:
                         of.clear();
                         for (std::size_t from = 1; from <= line.size();) {
                             const auto end = std::min(line.find('|', from), line.size());
-                            of.push_back(&reads[plain(line.substr(from, end - from))]);
+                            of.push_back(&reads[oneSpelling(plain(line.substr(from, end - from)))]);
                             from = end + 1;
                         }
                     } else for (auto* v : of) v->push_back(plain(line));
@@ -262,6 +261,12 @@ private:
             }
         }
         return reads;
+    }
+    // The project and the log may disagree about C:/Users/RUNNER~1 and C:/Users/runneradmin.
+    static std::string oneSpelling(const fs::path& p) {
+        std::error_code ec;
+        const fs::path real = fs::canonical(p, ec);
+        return foldCase((ec ? p.lexically_normal() : real).generic_string());
     }
     static std::string plain(std::string p) {
         p = foldCase(forward(std::move(p)));
