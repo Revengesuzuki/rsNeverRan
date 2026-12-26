@@ -68,6 +68,7 @@ jobs:
     timeout-minutes: 25
     env:
       CMAKE_PREFIX_PATH: ${{ github.workspace }}/../deps
+      RECORDED: ${{ inputs.system == 'windows' && 'build' || 'build-vs' }}  # the second one with Visual Studio's generator
       CTEST_ARGS: ${{ inputs.system == 'visual-studio' && '-R VisualStudio' || inputs.system == 'windows' && '-E Project.*VisualStudio' || '' }}
     steps:
       - uses: actions/checkout@v7
@@ -99,9 +100,13 @@ jobs:
           cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=cl -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS="/EHsc /WX" -DRSNR_REQUIRE_ALL=ON || exit /b 1
           cmake --build build || exit /b 1
           ctest --test-dir build --output-on-failure -j4 %CTEST_ARGS% || exit /b 1
+          if %RECORDED%==build exit /b 0
+          cmake -S . -B %RECORDED% -DRSNR_REQUIRE_ALL=ON || exit /b 1
+          cmake --build %RECORDED% || exit /b 1
       - uses: ./
         with:
           command: record
+          build: ${{ env.RECORDED }}
       - uses: ./
         with:
           command: report
