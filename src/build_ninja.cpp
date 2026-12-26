@@ -24,13 +24,7 @@ public:
                 for (const auto& l : splitLines(ninja({"-t", "deps"})))
                     if (const auto rule = rules.find(l.substr(0, l.find(": #deps "))); rule != rules.end() && rule->second.find("_COMPILER__") != rule->second.npos) { built.push_back(c); break; }
             }
-            if (built.empty()) unfinished("no configuration has been built");
-            if (built.size() > 1) {
-                std::string names;
-                for (const auto& c : built) names += " " + c;
-                throw CannotCheck("this build directory has several configurations. Record each on its own with --config:" + names);
-            }
-            choose(built[0]);
+            choose(onlyOneBuilt(built));
             return;
         }
         if (std::find(all.begin(), all.end(), dir_.configuration) == all.end()) throw CannotCheck("this build has no configuration " + dir_.configuration);
@@ -67,10 +61,13 @@ public:
             else if (step.find(" step for '") != step.npos || startsWith(step, "Completed '")) external = true;
             else custom = true;
         }
-        // ExternalProject_Add updates its project every time, so Ninja always wants to link
-        // what depends on it. In that case look at the times of the files instead.
+        if (pending.empty()) return;
+        // ExternalProject_Add updates its project every time, and a target may write the version
+        // from Git into a header every time, so Ninja always wants to build what depends on
+        // them. In that case look at the times of the files instead.
+        const bool byTimes = (external && !custom) || onlyStepsThatAlwaysRun(args, manifest);
         for (const auto& step : pending)
-            if (!external || custom || !newerThanInputs(step.substr(step.rfind(' ') + 1))) unfinished(step);
+            if (!byTimes || !newerThanInputs(step.substr(step.rfind(' ') + 1))) unfinished(step);
     }
 
     BuildGraph graph() const override {
@@ -156,6 +153,26 @@ private:
             }
         }
         return m;
+    }
+
+    // Is everything Ninja wants to do a consequence of custom targets? They are out of date
+    // for ever, because the file CMakeFiles/NAME that stands for them is never written.
+    bool onlyStepsThatAlwaysRun(std::vector<std::string> args, const std::string& manifest) const {
+        args.insert(args.begin(), {dir_.makeProgram, "-f", manifest, "-d", "explain"});
+        const auto r = run(args, dir_.path, std::chrono::seconds(300), {}, true);
+        const std::string mark = "ninja explain: ", missing = " doesn't exist";
+        bool any = false;
+        for (const auto& l : splitLines(slashes(r.out))) {
+            const auto at = l.find(mark);
+            if (at == l.npos) continue;
+            const std::string why = trim(l.substr(at + mark.size()));
+            if (endsWith(why, " is dirty") || why.find(" of phony edge with no inputs ") != why.npos) continue;
+            const bool target = startsWith(why, "output ") && endsWith(why, missing) && why.find("CMakeFiles/") != why.npos && why.find(".dir/") == why.npos;
+            const bool update = endsWith(why, "-update" + missing);
+            if (!target && !update) return false;
+            any = true;
+        }
+        return any;
     }
 
     bool newerThanInputs(const std::string& output) const {

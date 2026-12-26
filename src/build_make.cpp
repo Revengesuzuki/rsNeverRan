@@ -67,7 +67,7 @@ std::vector<std::vector<std::string>> setLines(const std::string& text, const st
 
 class Makefiles : public BuildSystem {
 public:
-    explicit Makefiles(const BuildDir& d) : dir_(d) {
+    explicit Makefiles(const BuildDir& d) : dir_(d), times_(d.path) {
         for (auto& r : readRules(read("CMakeFiles/Makefile2"))) needs_.emplace(std::move(r.target), std::move(r.needs));
         for (const auto& line : splitLines(read("CMakeFiles/TargetDirectories.txt"))) {
             const std::string target = inBuild(trim(line));
@@ -77,8 +77,7 @@ public:
 
     BuildGraph graph() const override {
         BuildGraph g = graph_;
-        // C and assembler files matter for a finished build, but no test is in them.
-        for (auto it = g.objects.begin(); it != g.objects.end();) it = cxxObject(it->second) ? std::next(it) : g.objects.erase(it);
+        dropOtherLanguages(g);
         for (const auto& w : setLines(read("CMakeFiles/Makefile.cmake"), "CMAKE_MAKEFILE_DEPENDS")) g.cmakeFiles.push_back(slashes(w[0]));
         return g;
     }
@@ -96,10 +95,10 @@ public:
             if (const auto t = targets_.find(at.substr(0, at.rfind('/') == at.npos ? 0 : at.rfind('/'))); t != targets_.end()) {
                 for (const auto& o : t->second.objects) {
                     const auto& object = graph_.objects.at(o);
-                    requireFresh("Building object ", o, object.inputs, false);
-                    requireFresh("Building object ", o, object.reads, true);
+                    times_.requireFresh("Building object ", o, object.inputs, false);
+                    times_.requireFresh("Building object ", o, object.reads, true);
                 }
-                for (const auto& l : t->second.linked) requireFresh("Linking ", l, graph_.linked.at(l).inputs, false);
+                for (const auto& l : t->second.linked) times_.requireFresh("Linking ", l, graph_.linked.at(l).inputs, false);
             }
             if (const auto n = needs_.find(at); n != needs_.end())
                 for (const auto& next : n->second) if (seen.insert(next).second) todo.push_back(next);
@@ -109,20 +108,9 @@ public:
 private:
     struct Target { std::vector<std::string> objects, linked; };
 
-    static bool cxxObject(const BuildGraph::Object& o) {
-        static const std::set<std::string> other{".c", ".m", ".s", ".S", ".asm", ".nasm", ".rc", ".f", ".F", ".f90", ".F90"};
-        return other.count(fs::path(o.inputs[0]).extension().string()) == 0;
-    }
-
     std::string read(const std::string& name) const { return readFile(dir_.path / name); }
 
-    // A path without the build directory in front, if it is in there.
-    std::string inBuild(std::string p) const {
-        p = slashes(std::move(p));
-        for (const std::string& root : {slashes(dir_.named), dir_.path.generic_string()})
-            if (startsWith(foldCase(p), foldCase(root) + "/")) return p.substr(root.size() + 1);
-        return p;
-    }
+    std::string inBuild(const std::string& p) const { return withoutBuildDir(dir_, p); }
 
     void readTarget(const std::string& name) {  // sub/CMakeFiles/NAME.dir
         Target& t = targets_[name];
@@ -203,17 +191,6 @@ private:
         return Kind::Program;
     }
 
-    void requireFresh(const std::string& step, const std::string& output, const std::vector<std::string>& inputs, bool mustExist) const {
-        std::error_code ec;
-        const auto made = fs::last_write_time(dir_.path / output, ec);
-        if (ec) unfinished(step + output);
-        for (const auto& f : inputs) {
-            auto [it, isNew] = times_.try_emplace(f);
-            if (isNew) if (const auto t = fs::last_write_time(dir_.path / f, ec); !ec) it->second = t;
-            if (it->second ? *it->second > made : mustExist) unfinished(step + output + " (" + f + (it->second ? " is newer)" : " is gone)"));
-        }
-    }
-
     // What "cmake --check-build-system" looks at before every build.
     void requireFreshConfigure() const {
         if (fs::exists(dir_.path / "CMakeFiles/VerifyGlobs.cmake"))
@@ -237,7 +214,7 @@ private:
     std::map<std::string, Target> targets_;                      // by directory
     std::map<std::string, std::string> targetOf_;                // linked file -> directory
     std::map<std::string, std::vector<std::string>> needs_;      // the phony targets of Makefile2
-    mutable std::map<std::string, std::optional<fs::file_time_type>> times_;
+    FileTimes times_;
 };
 
 }  // namespace
@@ -275,10 +252,42 @@ std::unique_ptr<BuildSystem> openMakefiles(const BuildDir& dir) { return std::ma
 
 void unfinished(const std::string& why) { throw CannotCheck("the build is not finished, so nothing was recorded. Still to do: " + why); }
 
+void FileTimes::requireFresh(const std::string& step, const std::string& output, const std::vector<std::string>& inputs, bool mustExist) const {
+    std::error_code ec;
+    const auto made = fs::last_write_time(build_ / output, ec);
+    if (ec) unfinished(step + output);
+    for (const auto& f : inputs) {
+        auto [it, isNew] = times_.try_emplace(f);
+        if (isNew) if (const auto t = fs::last_write_time(build_ / f, ec); !ec) it->second = t;
+        if (it->second ? *it->second > made : mustExist) unfinished(step + output + " (" + f + (it->second ? " is newer)" : " is gone)"));
+    }
+}
+
+std::string withoutBuildDir(const BuildDir& dir, const std::string& path) {
+    std::string p = slashes(path);
+    for (const std::string& root : {slashes(dir.named), dir.path.generic_string()})
+        if (startsWith(foldCase(p), foldCase(root) + "/")) return p.substr(root.size() + 1);
+    return p;
+}
+
+void dropOtherLanguages(BuildGraph& g) {
+    static const std::set<std::string> other{".c", ".m", ".s", ".S", ".asm", ".nasm", ".rc", ".f", ".F", ".f90", ".F90"};
+    for (auto it = g.objects.begin(); it != g.objects.end();) it = other.count(fs::path(it->second.inputs[0]).extension().string()) ? g.objects.erase(it) : std::next(it);
+}
+
+std::string onlyOneBuilt(const std::vector<std::string>& built) {
+    if (built.empty()) unfinished("no configuration has been built");
+    if (built.size() == 1) return built[0];
+    std::string names;
+    for (const auto& c : built) names += " " + c;
+    throw CannotCheck("this build directory has several configurations. Record each on its own with --config:" + names);
+}
+
 std::unique_ptr<BuildSystem> openBuildSystem(const BuildDir& dir) {
     if (startsWith(dir.generator, "Ninja")) return openNinja(dir);
     if (endsWith(dir.generator, " Makefiles") || dir.generator == "NMake Makefiles JOM") return openMakefiles(dir);
-    throw CannotCheck("this build uses the \"" + dir.generator + "\" generator; only Ninja and Makefile builds can be recorded");
+    if (startsWith(dir.generator, "Visual Studio")) return openVisualStudio(dir);
+    throw CannotCheck("this build uses the \"" + dir.generator + "\" generator; only Ninja, Makefile and Visual Studio builds can be recorded");
 }
 
 }  // namespace rsnr

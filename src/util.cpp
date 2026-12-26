@@ -11,11 +11,11 @@
 
 namespace rsnr {
 
-ScratchDir::ScratchDir(const std::string& prefix) {
+ScratchDir::ScratchDir(const std::string& prefix, const fs::path& in) {
     std::random_device seed;
     std::error_code ec;
     for (int i = 0; i < 100; ++i) {
-        const fs::path p = fs::temp_directory_path() / (prefix + "-" + std::to_string(seed()) + std::to_string(seed() % 1000));
+        const fs::path p = in / (prefix + "-" + std::to_string(seed()) + std::to_string(seed() % 1000));
         if (!fs::create_directory(p, ec)) continue;  // false if it exists already
         fs::permissions(p, fs::perms::owner_all, ec);
         path_ = fs::canonical(p);

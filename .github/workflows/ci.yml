@@ -6,9 +6,9 @@ on:
   workflow_dispatch:
     inputs:
       system:
-        description: macOS and Windows minutes are expensive
+        description: macOS and Windows minutes are expensive. visual-studio runs only the tests of that generator, which are slow
         type: choice
-        options: [linux, macos, windows, all]
+        options: [linux, macos, windows, visual-studio, all]
         default: linux
 
 permissions:
@@ -51,7 +51,7 @@ jobs:
       HOMEBREW_NO_INSTALL_CLEANUP: 1
     steps:
       - uses: actions/checkout@v7
-      - run: brew install -q ninja googletest catch2 doctest
+      - run: brew install -q ninja googletest catch2 doctest boost
       - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DRSNR_REQUIRE_ALL=ON
       - run: cmake --build build
       - run: ctest --test-dir build --output-on-failure -j3
@@ -63,13 +63,27 @@ jobs:
           command: report
 
   windows:
-    if: inputs.system == 'windows' || inputs.system == 'all'
+    if: inputs.system == 'windows' || inputs.system == 'visual-studio' || inputs.system == 'all'
     runs-on: windows-2025
-    timeout-minutes: 15
+    timeout-minutes: 25
     env:
       CMAKE_PREFIX_PATH: ${{ github.workspace }}/../deps
+      RECORDED: ${{ inputs.system == 'windows' && 'build' || 'build-vs' }}  # the second one with Visual Studio's generator
+      CTEST_ARGS: ${{ inputs.system == 'visual-studio' && '-R VisualStudio' || inputs.system == 'windows' && '-E Project.*VisualStudio' || '' }}
     steps:
       - uses: actions/checkout@v7
+      # Only the headers Boost.Test needs. A whole Boost takes minutes to unpack here.
+      - name: Get Boost.Test
+        shell: bash
+        run: |
+          mkdir -p ../deps/include ../boost && cd ../boost
+          for l in algorithm array assert bind concept_check config container_hash core describe detail exception function \
+              function_types fusion integer io iterator move mp11 mpl numeric_conversion optional predef preprocessor range regex \
+              smart_ptr static_assert test throw_exception tuple type_index type_traits typeof utility winapi; do
+            git clone -q --depth 1 -b boost-1.87.0 "https://github.com/boostorg/$l" 2> /dev/null &
+          done
+          wait
+          cp -r */include/boost ../deps/include/
       - name: Build and test with Visual C++
         shell: cmd
         run: |
@@ -85,10 +99,14 @@ jobs:
           cmake --build ../dt --target install > nul || exit /b 1
           cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=cl -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS="/EHsc /WX" -DRSNR_REQUIRE_ALL=ON || exit /b 1
           cmake --build build || exit /b 1
-          ctest --test-dir build --output-on-failure -j4 || exit /b 1
+          ctest --test-dir build --output-on-failure -j4 %CTEST_ARGS% || exit /b 1
+          if %RECORDED%==build exit /b 0
+          cmake -S . -B %RECORDED% -DRSNR_REQUIRE_ALL=ON || exit /b 1
+          cmake --build %RECORDED% || exit /b 1
       - uses: ./
         with:
           command: record
+          build: ${{ env.RECORDED }}
       - uses: ./
         with:
           command: report

@@ -473,7 +473,20 @@ private:
     bool askDoctest(const Binary& b, const CTestEntry* like, std::vector<std::string> args, std::vector<Listed>& out) const {
         args.insert(args.end(), {"--dt-list-test-cases", "--dt-reporters=xml"});
         const auto r = start(b, like, args);
-        if (!r.started || r.timedOut || r.out.find("<doctest") == r.out.npos) return false;
+        if (!r.started || r.timedOut) return false;
+        if (r.out.find("<doctest") == r.out.npos) {
+            // Before 2.3 there is no XML, and no list with files and lines before 2.3.6.
+            const std::string title = "[doctest] listing all test case names";
+            const auto at = r.out.find(title);
+            if (at == r.out.npos) return false;
+            for (const auto& l : splitLines(r.out.substr(at + title.size()))) {
+                if (trim(l).empty() || startsWith(l, "[doctest]") || startsWith(l, "======")) continue;
+                Listed x;
+                x.name = l;
+                out.push_back(std::move(x));
+            }
+            return true;
+        }
         for (const auto& l : splitLines(r.out)) {
             if (!startsWith(trim(l), "<TestCase ")) continue;
             auto attribute = [&](const std::string& name) {
@@ -840,6 +853,11 @@ private:
             return g && t.parametrised() && listed == t.fullName();
         }
         if (!g && namesakePointsAt(l, t)) return false;
+        if (t.framework == Framework::Doctest) {
+            // Names without a place, from versions before 2.3.6: "  Scenario: x", "x<int>"
+            const std::string bare = trim(listed), name = trim(t.name);
+            return bare == name || (t.macro.find("_TEMPLATE") != t.macro.npos && startsWith(bare, name + "<"));
+        }
         if (listed == t.fullName() || (!g && listed == trim(t.name))) return true;
         if (!g && !t.pattern.empty() && wildcardMatch(t.pattern, listed)) return true;
         return !g && t.parametrised() && startsWith(listed, t.name + " - ");

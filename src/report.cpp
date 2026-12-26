@@ -93,7 +93,7 @@ std::vector<Group> groups(const Report& r) {
 
 std::string basicVerdict(const Report& r) {
     const auto n = r.findings(), u = r.count(Cause::Unclear);
-    if (!r.seen && !r.allowed && !r.anyCompiled) return "None of the tests in the source is in a recorded build; were the tests built?";
+    if (!r.seen && !r.allowed && !r.anyCompiled) return "None of the tests in the source is in a recorded build; check that the tests were built";
     if (n) return plural(n, "test") + " not in any recorded build" + (u ? "; " + plural(u, "more test") + " could not be checked" : "");
     if (u) return "No finding, but " + plural(u, "test") + " could not be checked";
     if (!r.entries.empty()) return "No failure; " + plural(r.entries.size(), "test") + " not in any recorded build for the reasons above";

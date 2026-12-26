@@ -26,7 +26,7 @@ rsNeverRan reads the GoogleTest, Catch2, doctest and Boost.Test cases straight f
 
 ## What it needs
 
-Your project has to be built by CMake with Ninja, Ninja Multi-Config or one of the Makefile generators. Visual Studio and Xcode builds cannot be recorded. rsNeverRan itself needs CMake 3.20 and a C++20 compiler.
+Your project has to be built by CMake with Ninja, Ninja Multi-Config, one of the Makefile generators or Visual Studio. Xcode builds cannot be recorded. rsNeverRan itself needs CMake 3.20 and a C++20 compiler.
 
 ```sh
 cmake -S . -B build -DRSNR_TESTS=OFF
@@ -35,11 +35,11 @@ cmake --build build
 
 It has been tried on
 
-- Linux with GCC 11 to 14 and Clang 18, GoogleTest 1.14, Catch2 2.13 and 3.4, doctest 2.4 and Boost.Test 1.83
-- Windows with Visual C++ on GitHub's `windows-2025` runner, GoogleTest 1.15, Catch2 3.7 and doctest 2.4, with Ninja, Ninja Multi-Config and NMake
-- macOS 15 (Apple silicon) with Homebrew's GoogleTest, Catch2 and doctest
+- Linux with GCC 11 to 14 and Clang 18, GoogleTest 1.14, Catch2 2.13 and 3.4, doctest 1.0 to 2.5 and Boost.Test 1.83
+- Windows with Visual C++ on GitHub's `windows-2025` runner, GoogleTest 1.15, Catch2 3.7, doctest 2.4 and Boost.Test 1.87, with Ninja, Ninja Multi-Config, NMake and Visual Studio 2026
+- macOS 15 (Apple silicon) with Homebrew's GoogleTest, Catch2, doctest and Boost.Test
 
-CMake 3.16 to 4.5 made the Makefile builds. Boost.Test has been tried on Linux only.
+CMake 3.16 to 4.5 made the Makefile builds. The Visual Studio generator is new in 0.4.0. It has recorded this repository and the small projects of its test suite, but no other project yet. Boost.Test was not tried with it.
 
 ## One record per CI job
 
@@ -71,7 +71,7 @@ jobs:
       # install Ninja and your libraries, then:
       - run: cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=${{ matrix.compiler }}
       - run: cmake --build build
-      - uses: Revengesuzuki/rsNeverRan@v0.3.0
+      - uses: Revengesuzuki/rsNeverRan@v0.4.0
         with:
           command: record
           job: ${{ matrix.compiler }}
@@ -88,7 +88,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: records
-      - uses: Revengesuzuki/rsNeverRan@v0.3.0
+      - uses: Revengesuzuki/rsNeverRan@v0.4.0
         with:
           command: report
           records: records/*/rsneverran.json
@@ -125,9 +125,11 @@ A line that no longer matches anything is mentioned in the report.
 - Macros are not expanded. A test created by your own macro is not seen.
 - "Not in any recorded build" is about the builds you recorded. The test may run in a job you did not record or in another build system.
 - Directories with names like `third_party` or `external`, and git submodules, are skipped. The report names them. `--include DIR` reads one anyway.
-- A build with a custom step that rewrites a source file every time never looks finished to Ninja, so it gets exit code 2. `ExternalProject_Add` is no problem.
-- With Makefiles, only compiling, linking and CMake itself are checked for being up to date. If the input of another custom command changed after the build, rsNeverRan does not notice.
+- A custom target that runs in every build, for example to write the Git version into a header, makes Ninja want to build again every time. rsNeverRan then compares the times of the files. It does not know whether the custom target would write something new.
+- With Makefiles and Visual Studio, only compiling, linking and CMake itself are checked for being up to date. If the input of another custom command changed after the build, rsNeverRan does not notice.
 - CMake before 3.20 looks for the headers of a Makefile build itself and does not understand `#if`. A test in a header that is included under a condition can then end up as "could not be checked".
+- With Visual Studio, a change of compiler options after the build is not noticed. Visual Studio does not record the headers it reads in the temporary directory and in `AppData`, so a project in there gets exit code 2.
+- doctest before 2.3.6 lists its tests without a file and a line. If two files in one program use the same test name and one of the tests is lost, nothing is reported.
 - If a project does not use CTest at all, every test in a finished binary counts as started.
 - A file named only in a Makefile, a Bazel `BUILD` file or a Visual Studio project is listed, not reported, even if nobody uses that file any more.
 - A test whose suite name is itself a macro cannot be found in an object file. If the linker drops it, the cause is wrong or missing.
@@ -152,9 +154,21 @@ All 67 were checked by hand and are real. No build file names the files they are
 
 This is the result after two corrections. The first run reported 645 more tests in two of the projects, and all of those were wrong. In one of them CMake gave the test programs a version number, so CTest started them through a symbolic link that rsNeverRan did not follow. Both causes are fixed and have a test now. Other projects will have habits that nobody has thought of yet.
 
-That trial used Ninja, GoogleTest and Catch2 only. For version 0.3.0, 26 projects with 10,333 tests were built with Ninja, Ninja Multi-Config and Makefiles. The three gave the same result for every test. 51 tests were reported, and all of them are real: 5 are in files that no build file names, and CTest does not start the other 46. In 42 of those 46 cases that is on purpose, because they are benchmarks or left out by a filter, and they belong in an `--allow` file. 6 of the projects use doctest and 2 use Boost.Test, so there is less experience with those.
+That trial used Ninja, GoogleTest and Catch2 only. For version 0.3.0, 26 projects with 10,333 tests were built with Ninja, Ninja Multi-Config and Makefiles. The three gave the same result for every test. 51 tests were reported, and all of them are real: 5 are in files that no build file names, and CTest does not start the other 46. In 42 of those 46 cases that is on purpose, because they are benchmarks or left out by a filter, and they belong in an `--allow` file. 6 of the projects use doctest and 2 use Boost.Test.
 
 4 of the projects were built again on Windows with Visual C++, with Ninja, NMake and Ninja Multi-Config. The results were the same for each of their 1,014 tests, and nothing was reported.
+
+For version 0.4.0, 22 projects with doctest and 26 with Boost.Test were built on Linux with Ninja.
+
+| | Tests |
+|---|---:|
+| In the source | 12,422 |
+| In the build | 11,328 |
+| Listed, not a failure | 465 |
+| Could not be checked (2 projects) | 47 |
+| Reported as failures | 582 |
+
+All 582 were checked by hand and are real. 571 are in files that no build file names or that are commented out, and one project has 497 of them. The other 11 are left out by a filter in the project's own CTest commands. The first run reported no other tests, but it could not check 2 of the projects. One uses doctest 1.1, and one writes its Git version into a header in every build. Both work now. Two others start their test programs without CTest and need `--direct`.
 
 ### Missing, but not reported
 

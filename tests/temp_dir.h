@@ -9,5 +9,9 @@ public:
     void write(const std::string& name, const std::string& text) const { rsnr::writeFile(path() / name, text); }
 
 private:
+#ifdef _WIN32  // Visual Studio does not record what it reads in the temporary directory
+    rsnr::ScratchDir dir_{"rsnr-test", rsnr::fs::current_path()};
+#else
     rsnr::ScratchDir dir_{"rsnr-test"};
+#endif
 };
