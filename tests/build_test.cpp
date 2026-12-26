@@ -793,7 +793,7 @@ target_link_libraries(app product)
 TEST_P(Project, NamesOutsideAsciiAreRead) {
     const std::string sub = "gr\xC3\xB6\xC3\x9F" "e";  // größe
     cmakeLists("add_subdirectory(" + sub + ")\n");
-    write(sub + "/CMakeLists.txt", "add_executable(t \xC5\x9F" "arap.cpp)\ntarget_link_libraries(t GTest::gtest_main)\nadd_test(NAME t COMMAND t)\n");
+    write(sub + "/CMakeLists.txt", "if(MSVC)\n  add_compile_options(/utf-8)\nendif()\nadd_executable(t \xC5\x9F" "arap.cpp)\ntarget_link_libraries(t GTest::gtest_main)\nadd_test(NAME t COMMAND t)\n");
     write(sub + "/\xC5\x9F" "arap.cpp", gtest("#include \"\xC3\xA9.h\"\nTEST(Name, Turkish) {}\n"));
     write(sub + "/\xC3\xA9.h", "TEST(Name, French) {}\n");
     write(sub + "/\xE6\xB8\xAC.cpp", gtest("TEST(Name, Nowhere) {}\n"));
@@ -843,6 +843,7 @@ add_custom_command(TARGET never POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy $<TA
     ASSERT_EQ(record(), 0);
     EXPECT_EQ(report(), 2) << "CTest lists nothing";
     EXPECT_TRUE(says("the build step \"check\" starts " + program("t") + exe + "; if CI runs that, record with --direct t" + exe)) << text;
+    if (visualStudio()) { const auto v = readFile(dir.path() / "b/sub/after.vcxproj"); const auto p = v.find("<PostBuildEvent"); std::cout << "DUMP " << v.substr(p, 1500) << std::endl; }
     EXPECT_TRUE(says("the build step \"after\" starts sub/" + program("after") + exe)) << text;
     EXPECT_TRUE(says("if CI starts sub/" + program("never") + exe + " itself, record with --direct never" + exe)) << text;
     ASSERT_EQ(record("b", {"--direct", "t", "--direct", "after", "--direct", "never"}), 0);
@@ -872,6 +873,15 @@ protected:
         ASSERT_TRUE(make());
         ASSERT_EQ(record(), 0);
         EXPECT_EQ(report(), 1);
+        if (!causes.count("A.Never") || causes.size() != 2)
+            for (const auto& e : fs::recursive_directory_iterator(dir.path() / "b/t.dir")) {
+                if (!e.is_regular_file()) continue;
+                std::string s = readFile(e.path()), a;
+                std::cout << "DUMP " << e.path().lexically_relative(dir.path()).string() << " " << s.size() << std::endl;
+                if (e.path().extension() != ".tlog") continue;
+                for (char c : s) if (c && c != '\r') a += c;
+                for (const auto& l : splitLines(a)) if (l.find("rsnr-test") != l.npos || l.find("RSNR-TEST") != l.npos) std::cout << "   " << l.substr(0, 260) << std::endl;
+            }
         EXPECT_EQ(causes, (Causes{{"A.Never", "compiled-out"}, {"A.Lost", "not-linked"}})) << text;
         EXPECT_EQ(seen, 2) << text;
         write("h.h", "TEST(A, Another) {}\n");
