@@ -46,7 +46,7 @@ private:
         std::string command;  // the pattern is an argument of this command and not of file(GLOB)
     };
     struct Made {  // "${name}_test.cpp": a file name put together in CMake
-        std::string prefix, suffix;
+        std::string prefix, suffix, variable;
         std::string where;
     };
     void readGlobs(const std::string& rel, const std::vector<std::string>& code, const std::vector<std::string>& conditions);
@@ -66,6 +66,7 @@ private:
     std::vector<Glob> globs_;
     bool recursesOnVariable_ = false;  // there is a file(GLOB_RECURSE name ${variable})
     std::vector<Made> made_;
+    std::map<std::string, std::vector<std::string>> parts_;  // variables put together from others, * for those
     std::vector<Loop> loops_;
     std::map<std::string, std::vector<DirToken>> dirs_;  // words in CMake files that may name a directory, by their last part
     std::set<std::string> lists_;     // every CMake file

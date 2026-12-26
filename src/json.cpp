@@ -106,7 +106,8 @@ private:
                     utf8(out, cp);
                     break;
                 }
-                default: out += e;
+                case '"': case '\\': case '/': out += e; break;
+                default: fail("unknown escape");
             }
         }
     }

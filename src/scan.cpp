@@ -166,7 +166,7 @@ private:
         const bool suite = id == "BOOST_AUTO_TEST_SUITE" || id == "BOOST_FIXTURE_TEST_SUITE";
         if (id == "BOOST_AUTO_TEST_SUITE_END" && !suites_.empty()) suites_.pop_back();
         std::size_t k = after;
-        while (at(k) == ' ' || at(k) == '\t') ++k;
+        while (std::isspace(static_cast<unsigned char>(at(k)))) ++k;
         if ((!g && !suite && c == kCatch.end() && boost == kBoost.end()) || at(k) != '(') { i_ = after; return; }
 
         const int startLine = line_;
@@ -255,8 +255,18 @@ private:
         std::size_t k = 0;
         while (k < a.size()) {
             if (std::isspace(static_cast<unsigned char>(a[k]))) { ++k; continue; }
-            if (a[k] != '"') { clean = false; gap = true; ++k; continue; }
             const std::size_t from = out.size();
+            if (startsWith(std::string_view(a).substr(k), "R\"")) {  // R"x(text)x"
+                const std::size_t open = a.find('(', k), start = std::min(open, a.size() - 1) + 1;
+                const std::size_t close = open == a.npos ? a.npos : a.find(")" + a.substr(k + 2, open - k - 2) + "\"", start);
+                if (close == a.npos) return false;
+                out += a.substr(start, close - start);
+                if (pattern) *pattern += (gap ? "*" : "") + out.substr(from);
+                gap = false;
+                k = a.find('"', close) + 1;
+                continue;
+            }
+            if (a[k] != '"') { clean = false; gap = true; ++k; continue; }
             for (++k; k < a.size() && a[k] != '"'; ++k) {
                 if (a[k] != '\\' || k + 1 >= a.size()) { out += a[k]; continue; }
                 char e = a[++k];

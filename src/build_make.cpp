@@ -289,17 +289,16 @@ std::vector<std::string> programsStarted(const std::string& command) {
     auto endCommand = [&] {
         endWord();
         auto at = words.begin();
-        auto skipSettings = [&] { while (at != words.end() && at->find('=') != at->npos && (*at)[0] != '/') ++at; };
-        skipSettings();
+        auto isSetting = [](const std::string& w) { return w.find('=') != w.npos && w[0] != '/'; };
+        at = std::find_if_not(at, words.end(), isSetting);
         if (at != words.end() && *at == "cd") {
             const fs::path to = words.back();
             here = (to.is_absolute() ? to : fs::path(here) / to).generic_string();
         } else if (at != words.end()) {
             const std::string own = fs::path(*at).stem().string();
             if (words.end() - at > 3 && (own == "cmake" || *at == "$(CMAKE_COMMAND)") && at[1] == "-E" && at[2] == "env") {
-                at += 3;
-                while (at != words.end() && startsWith(*at, "--")) ++at;
-                skipSettings();
+                // Options, settings and a "--" of its own may come before the program.
+                at = std::find_if_not(at + 3, words.end(), [&](const std::string& w) { return startsWith(w, "--") || isSetting(w); });
             }
             if (at != words.end()) v.push_back((fs::path(here) / *at).lexically_normal().generic_string());
         }
