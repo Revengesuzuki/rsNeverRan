@@ -2,6 +2,7 @@
 // CMake's Visual Studio generators. The project files say what goes into each target, and
 // MSBuild's CL.read.1.tlog says which files the compiler opened. MSBuild is never started.
 #include <algorithm>
+#include <cctype>
 #include <cstdlib>
 #include <deque>
 #include <set>
@@ -24,9 +25,15 @@ std::string forward(std::string p) {
 }
 
 std::string unescaped(std::string s) {
-    static const std::pair<const char*, const char*> codes[] = {{"&lt;", "<"}, {"&gt;", ">"}, {"&quot;", "\""}, {"&apos;", "'"}, {"%3B", ";"}, {"%25", "%"}, {"&amp;", "&"}};
+    static const std::pair<const char*, const char*> codes[] = {{"&lt;", "<"}, {"&gt;", ">"}, {"&quot;", "\""}, {"&apos;", "'"}, {"&amp;", "&"}};
     for (const auto& [from, to] : codes) replaceAll(s, from, to);
-    return s;
+    std::string o;  // and MSBuild's own %3B
+    for (std::size_t i = 0; i < s.size(); ++i) {
+        const auto digit = [&](std::size_t at) { return at < s.size() && std::isxdigit(static_cast<unsigned char>(s[at])); };
+        if (s[i] == '%' && digit(i + 1) && digit(i + 2)) { o += static_cast<char>(std::stoi(s.substr(i + 1, 2), nullptr, 16)); i += 2; }
+        else o += s[i];
+    }
+    return o;
 }
 
 // MSBuild writes these files in UTF-16.
@@ -113,16 +120,30 @@ public:
 
     std::string configuration() const override { return configuration_; }
 
+    std::vector<Step> customSteps() const override {
+        std::vector<Step> v;
+        for (const auto& [_, t] : texts_)
+            for (const auto& [element, tag] : {std::pair{"CustomBuild", "Command"}, std::pair{"PostBuildEvent", "Command"}})
+                for (const auto& e : elements(t.second, element)) {
+                    std::string c = value(e.body, tag);
+                    replaceAll(c, "$(Configuration)", configuration_);
+                    if (!c.empty()) v.push_back({fs::path(t.first).stem().string(), forward(unescaped(c))});
+                }
+        return v;
+    }
+
     BuildGraph graph() const override {
         BuildGraph g = graph_;
         dropOtherLanguages(g);
-        for (const auto& [_, files] : stamps()) g.cmakeFiles.insert(g.cmakeFiles.end(), files.begin(), files.end());
+        if (!checksCMake()) g.cmakeFiles = listFilesOfDirectories(dir_);
+        else for (const auto& [_, files] : stamps()) g.cmakeFiles.insert(g.cmakeFiles.end(), files.begin(), files.end());
         return g;
     }
 
     void requireFinished(const std::vector<std::string>& outputs) const override {
         if (fs::exists(dir_.path / "CMakeFiles/VerifyGlobs.cmake")) run({dir_.cmake, "-P", "CMakeFiles/VerifyGlobs.cmake"}, dir_.path);  // touches a stamp if a glob changed
-        for (const auto& [stamp, files] : stamps()) times_.requireFresh("run CMake again for ", stamp, files, true);
+        if (!checksCMake()) listFilesOfDirectories(dir_);
+        else for (const auto& [stamp, files] : stamps()) times_.requireFresh("run CMake again for ", stamp, files, true);
 
         std::deque<std::string> todo;
         if (outputs.empty()) todo.push_back(foldCase(kAll));
@@ -229,7 +250,10 @@ private:
         std::string rest = value(tool, "AdditionalDependencies");
         while (!rest.empty()) {
             const auto end = std::min(rest.find(';'), rest.size());
-            if (end > 0 && rest[0] != '%') inputs.push_back(path(rest.substr(0, end)));
+            std::string item = rest.substr(0, end);
+            // CMake's WHOLE_ARCHIVE puts an option here: /WHOLEARCHIVE:lib.lib
+            if (const auto option = item.find(':'); option != item.npos && option > 1 && (item[0] == '/' || item[0] == '-')) item.erase(0, option + 1);
+            if (!item.empty() && item[0] != '%') inputs.push_back(path(item));
             rest.erase(0, end + 1);
         }
         auto& l = graph_.linked[output];
@@ -287,6 +311,7 @@ private:
         return startsWith(p, "//?/") ? p.substr(4) : p;
     }
 
+    bool checksCMake() const { return fs::exists(dir_.path / "ZERO_CHECK.vcxproj"); }
     // Each stamp with the CMake files it was made from.
     std::map<std::string, std::vector<std::string>> stamps() const {
         std::map<std::string, std::vector<std::string>> all;

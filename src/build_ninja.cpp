@@ -45,6 +45,7 @@ public:
             manifest = (scratch / "copy.ninja").string();
             writeFile(manifest, readFile(dir_.path / manifest_));
         }
+        else if (!checksCMake()) listFilesOfDirectories(dir_);
         args.insert(args.end(), outputs.begin(), outputs.end());
         const std::string out = ninja(args, manifest);
         if (out.find("ninja: no work to do.") != out.npos) return;
@@ -100,8 +101,32 @@ public:
         }
         for (auto& [o, in] : inputs(objects)) if (auto it = g.objects.find(o); it != g.objects.end()) it->second.inputs = std::move(in);
         for (auto& [t, in] : inputs(linked)) if (auto it = g.linked.find(t); it != g.linked.end()) it->second.inputs = std::move(in);
-        for (auto& [_, in] : inputs({manifest_})) g.cmakeFiles.insert(g.cmakeFiles.end(), in.begin(), in.end());
+        g.cmakeFiles = readByCMake();
         return g;
+    }
+
+    std::vector<Step> customSteps() const override {
+        std::vector<Step> v;
+        const std::string part = "CMakeFiles/impl-" + configuration_ + ".ninja";
+        for (const std::string& file : {manifest_, part}) {
+            if (!fs::exists(dir_.path / file)) continue;
+            std::string name;
+            bool custom = false;
+            for (const auto& l : splitLines(readFile(dir_.path / file))) {
+                if (startsWith(l, "build ")) {
+                    custom = l.find(": CUSTOM_COMMAND") != l.npos;
+                    name = l.substr(6, l.find_first_of(" :", 6) - 6);
+                    name.erase(0, name.rfind('/') + 1);
+                    for (const std::string& end : {std::string(".util"), "-" + configuration_}) if (end.size() > 1 && endsWith(name, end)) name.resize(name.size() - end.size());
+                }
+                const bool after = startsWith(l, "  POST_BUILD = ");
+                if (!after && !(custom && startsWith(l, "  COMMAND = "))) continue;
+                std::string command;  // $ escapes a space, a colon and itself
+                for (std::size_t i = l.find(" = ") + 3; i < l.size(); ++i) command += l[i] == '$' && i + 1 < l.size() ? l[++i] : l[i];
+                v.push_back({name, slashes(command)});
+            }
+        }
+        return v;
     }
 
 private:
@@ -117,6 +142,14 @@ private:
         if (!r.started) throw CannotCheck("cannot start " + dir_.makeProgram);
         if (r.code != 0) throw CannotCheck("ninja " + tool + " failed in " + dir_.path.string());
         return slashes(std::move(r.out));
+    }
+    // Is there a step that runs CMake when its files change?
+    bool checksCMake() const { return run({dir_.makeProgram, "-f", manifest_, "-t", "query", manifest_}, dir_.path).code == 0; }
+    std::vector<std::string> readByCMake() const {
+        if (!checksCMake()) return listFilesOfDirectories(dir_);
+        std::vector<std::string> v;
+        for (auto& [_, in] : inputs({manifest_})) v.insert(v.end(), in.begin(), in.end());
+        return v;
     }
     std::string ninja(std::vector<std::string> args) const { return ninja(std::move(args), manifest_); }
 
@@ -191,12 +224,11 @@ private:
     void requireFreshConfigure() const {
         run({dir_.cmake, "-P", "CMakeFiles/VerifyGlobs.cmake"}, dir_.path);  // touches a stamp if a glob changed
         const auto made = fs::last_write_time(dir_.path / manifest_);
-        for (const auto& [_, in] : inputs({manifest_}))
-            for (const auto& f : in) {
-                std::error_code ec;
-                const auto t = fs::last_write_time(dir_.path / f, ec);
-                if (ec || t > made) unfinished("run CMake again, " + f + (ec ? " is gone" : " changed"));
-            }
+        for (const auto& f : readByCMake()) {
+            std::error_code ec;
+            const auto t = fs::last_write_time(dir_.path / f, ec);
+            if (ec || t > made) unfinished("run CMake again, " + f + (ec ? " is gone" : " changed"));
+        }
     }
 
     BuildDir dir_;

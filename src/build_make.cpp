@@ -75,10 +75,22 @@ public:
         }
     }
 
+    std::vector<Step> customSteps() const override {
+        std::vector<Step> v;
+        for (const auto& line : splitLines(read("CMakeFiles/TargetDirectories.txt"))) {
+            const std::string target = inBuild(trim(line));
+            if (target.empty() || !fs::exists(dir_.path / target / "build.make")) continue;
+            for (const auto& l : splitLines(read(target + "/build.make")))
+                if (startsWith(l, "\t")) v.push_back({fs::path(target).stem().string(), slashes(l.substr(l.find_first_not_of("\t@")))});
+        }
+        return v;
+    }
+
     BuildGraph graph() const override {
         BuildGraph g = graph_;
         dropOtherLanguages(g);
-        for (const auto& w : setLines(read("CMakeFiles/Makefile.cmake"), "CMAKE_MAKEFILE_DEPENDS")) g.cmakeFiles.push_back(slashes(w[0]));
+        if (!checksCMake()) g.cmakeFiles = listFilesOfDirectories(dir_);
+        else for (const auto& w : setLines(read("CMakeFiles/Makefile.cmake"), "CMAKE_MAKEFILE_DEPENDS")) g.cmakeFiles.push_back(slashes(w[0]));
         return g;
     }
 
@@ -192,9 +204,11 @@ private:
     }
 
     // What "cmake --check-build-system" looks at before every build.
+    bool checksCMake() const { return fs::exists(dir_.path / "CMakeFiles/Makefile.cmake"); }
     void requireFreshConfigure() const {
         if (fs::exists(dir_.path / "CMakeFiles/VerifyGlobs.cmake"))
             run({dir_.cmake, "-P", "CMakeFiles/VerifyGlobs.cmake"}, dir_.path);  // touches a stamp if a glob changed
+        if (!checksCMake()) { listFilesOfDirectories(dir_); return; }
         const std::string text = read("CMakeFiles/Makefile.cmake");
         std::error_code ec;
         std::optional<fs::file_time_type> made;
@@ -250,6 +264,50 @@ std::vector<std::string> readDepfile(std::string_view text) {
 
 std::unique_ptr<BuildSystem> openMakefiles(const BuildDir& dir) { return std::make_unique<Makefiles>(dir); }
 
+std::vector<std::string> programsStarted(const std::string& command) {
+    std::vector<std::string> v, words;
+    std::string word, here;
+    bool any = false;
+    auto endWord = [&] {
+        if (any) words.push_back(word);
+        word.clear();
+        any = false;
+    };
+    auto endCommand = [&] {
+        endWord();
+        auto at = words.begin();
+        auto skipSettings = [&] { while (at != words.end() && at->find('=') != at->npos && (*at)[0] != '/') ++at; };
+        skipSettings();
+        if (at != words.end() && *at == "cd") {
+            const fs::path to = words.back();
+            here = (to.is_absolute() ? to : fs::path(here) / to).generic_string();
+        } else if (at != words.end()) {
+            const std::string own = fs::path(*at).stem().string();
+            if (words.end() - at > 3 && (own == "cmake" || *at == "$(CMAKE_COMMAND)") && at[1] == "-E" && at[2] == "env") {
+                at += 3;
+                while (at != words.end() && startsWith(*at, "--")) ++at;
+                skipSettings();
+            }
+            if (at != words.end()) v.push_back((fs::path(here) / *at).lexically_normal().generic_string());
+        }
+        words.clear();
+    };
+    std::string s = command;
+    if (const auto shell = s.find("cmd.exe /C \""); shell != s.npos) s = s.substr(shell + 12, s.rfind('"') - shell - 12);
+    char quote = 0;
+    for (std::size_t i = 0; i < s.size(); ++i) {
+        const char c = s[i];
+        if (quote) { if (c == quote) quote = 0; else word += c; }
+        else if (c == '"' || c == '\'') { quote = c; any = true; }
+        else if (c == '\\' && i + 1 < s.size()) { word += s[++i]; any = true; }
+        else if (c == ' ' || c == '\t' || c == '\r') endWord();
+        else if (c == '&' || c == '|' || c == ';' || c == '\n') endCommand();
+        else { word += c; any = true; }
+    }
+    endCommand();
+    return v;
+}
+
 void unfinished(const std::string& why) { throw CannotCheck("the build is not finished, so nothing was recorded. Still to do: " + why); }
 
 void FileTimes::requireFresh(const std::string& step, const std::string& output, const std::vector<std::string>& inputs, bool mustExist) const {
@@ -268,6 +326,22 @@ std::string withoutBuildDir(const BuildDir& dir, const std::string& path) {
     for (const std::string& root : {slashes(dir.named), dir.path.generic_string()})
         if (startsWith(foldCase(p), foldCase(root) + "/")) return p.substr(root.size() + 1);
     return p;
+}
+
+// With CMAKE_SUPPRESS_REGENERATION no generator writes down what CMake read. But CMake leaves an
+// install script for every directory, which names it. Also checks that no CMakeLists.txt is newer.
+std::vector<std::string> listFilesOfDirectories(const BuildDir& dir) {
+    std::vector<std::string> v;
+    const std::string mark = "# Install script for directory: ";
+    for (auto it = fs::recursive_directory_iterator(dir.path, fs::directory_options::skip_permission_denied); it != fs::recursive_directory_iterator(); ++it) {
+        const std::string name = it->path().filename().string();
+        if (it->is_directory() && (name == "CMakeFiles" || endsWith(name, ".dir"))) it.disable_recursion_pending();
+        if (name != "cmake_install.cmake") continue;
+        const auto lines = splitLines(readFile(it->path()));
+        if (!lines.empty() && startsWith(lines[0], mark)) v.push_back(lines[0].substr(mark.size()) + "/CMakeLists.txt");
+    }
+    FileTimes(dir.path).requireFresh("run CMake again for ", "CMakeFiles/cmake.check_cache", v, true);  // written each time CMake runs
+    return v;
 }
 
 void dropOtherLanguages(BuildGraph& g) {

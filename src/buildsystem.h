@@ -42,6 +42,9 @@ public:
     // A half-finished build looks exactly like tests lost by the linker.
     virtual void requireFinished(const std::vector<std::string>& outputs) const = 0;
     virtual BuildGraph graph() const = 0;
+    // The commands of custom targets, custom commands and POST_BUILD, with forward slashes on Windows.
+    struct Step { std::string name, command; };
+    virtual std::vector<Step> customSteps() const = 0;
     virtual std::string configuration() const { return ""; }  // for generators with several in one build
 };
 
@@ -64,10 +67,13 @@ private:
     mutable std::map<std::string, std::optional<fs::file_time_type>> times_;
 };
 std::string withoutBuildDir(const BuildDir& dir, const std::string& path);  // relative to it, if it is in there
+std::vector<std::string> listFilesOfDirectories(const BuildDir& dir);       // see build_make.cpp
 void dropOtherLanguages(BuildGraph& graph);                                 // no test is in a C or assembler object
 std::string onlyOneBuilt(const std::vector<std::string>& configurations);   // throws CannotCheck if none is or several are
 
 // Exposed for tests.
+// The programs a command line starts itself, not through a wrapper it does not know. Relative to where it starts.
+std::vector<std::string> programsStarted(const std::string& command);
 std::vector<std::string> readDepfile(std::string_view text);  // the prerequisites in the output of gcc -MD
 std::string makeWord(std::string_view word);                   // a file name as it is written in a makefile, unescaped
 

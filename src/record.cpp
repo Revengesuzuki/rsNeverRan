@@ -7,6 +7,7 @@
 #include <deque>
 #include <iterator>
 #include <optional>
+#include <set>
 #include <tuple>
 
 #include "buildsystem.h"
@@ -32,6 +33,7 @@ struct Binary {
     bool doctest = false;
     bool boost = false;
     std::string error;  // why it could not be listed
+    std::string step;   // the custom target or command that starts it, if CTest does not
     std::vector<Listed> tests;
 };
 
@@ -40,6 +42,7 @@ struct Object {
     bool readsGtest = false;
     bool readsCatch = false;
     bool readsDoctest = false;
+    std::set<std::string> precompiled;  // directories of the precompiled headers it uses
 };
 
 struct CTestEntry {
@@ -161,6 +164,8 @@ private:
                 continue;
             }
             Object& o = objects[path];
+            for (const auto* files : {&made.reads, &made.inputs})
+                for (const auto& f : *files) if (const auto name = f.rfind("/cmake_pch."); name != f.npos) o.precompiled.insert(inBuild(f.substr(0, name)));
             for (const auto& f : made.reads) {
                 if (endsWith(f, "gtest/gtest.h")) o.readsGtest = true;
                 if (f.find("catch2/") != f.npos || endsWith(f, "catch.hpp") || endsWith(f, "catch_amalgamated.hpp")) o.readsCatch = true;
@@ -174,6 +179,18 @@ private:
         }
         for (const auto& f : graph.cmakeFiles)
             if (auto rel = insideTree(f); endsWith(rel, "CMakeLists.txt") || endsWith(rel, ".cmake")) cmakeFiles_.push_back(rel);
+
+        // An object with a precompiled header lists that and not what is inside. Its maker, in the
+        // same directory, does.
+        std::map<std::string, const Object*> makers;
+        for (const auto& [path, o] : objects) if (const auto name = path.rfind("/cmake_pch."); name != path.npos) makers[foldCase(path.substr(0, name))] = &o;
+        for (auto& [path, o] : objects)
+            for (const auto& d : o.precompiled)
+                if (const auto it = makers.find(d); it != makers.end()) {
+                    o.readsGtest |= it->second->readsGtest;
+                    o.readsCatch |= it->second->readsCatch;
+                    o.readsDoctest |= it->second->readsDoctest;
+                }
 
         for (auto& [path, o] : objects) {
             bool bearing = false;
@@ -243,6 +260,13 @@ private:
         const fs::path p(target);
         if (p.is_absolute() && (startsWith(foldCase(target), foldCase(build_.generic_string() + "/")) || startsWith(foldCase(target), foldCase(named_.generic_string() + "/")))) return false;
         return p.extension() != ".cmake" && isExecutable(build_ / p);
+    }
+
+    // Relative to the build directory and in one case, if it is in there.
+    std::string inBuild(const std::string& p) const {
+        const std::string f = foldCase(p);
+        for (const fs::path& b : {build_, named_}) if (const std::string in = foldCase(b.generic_string() + "/"); startsWith(f, in)) return f.substr(in.size());
+        return f;
     }
 
     std::string insideTree(const std::string& p) {
@@ -360,12 +384,30 @@ private:
             const fs::path p(b.path);
             return slashes(d) == b.path || d == p.filename().string() || (p.extension() == ".exe" && d == p.stem().string());
         });
+        if (starts.empty() && !direct && usesTesting()) b.step = stepOf(b.path);
         if (direct || (ctest_.empty() && !usesTesting())) {
             for (auto& t : b.tests) t.inCTest = true;
             return;
         }
         if (ctest_.empty()) return;
         credit(b, starts);
+    }
+
+    // The custom target, custom command or POST_BUILD step that starts this program.
+    std::string stepOf(const std::string& path) {
+        if (!steps_) {
+            steps_.emplace();
+            for (const auto& s : builder_->customSteps())
+                for (const auto& p : programsStarted(s.command)) steps_->emplace(inBuild(p), s.name);
+        }
+        const std::string p = foldCase(path);
+        for (const std::string& name : {p, endsWith(p, ".exe") ? p.substr(0, p.size() - 4) : p})
+            if (const auto it = steps_->find(name); it != steps_->end()) return it->second;
+        return "";
+    }
+    static std::string advice(const Binary& b) {
+        const std::string how = "record with --direct " + fs::path(b.path).filename().string();
+        return b.step.empty() ? "if CI starts " + b.path + " itself, " + how : "the build step \"" + b.step + "\" starts " + b.path + "; if CI runs that, " + how;
     }
 
     void credit(Binary& b, const std::vector<std::pair<const CTestEntry*, std::size_t>>& starts) {
@@ -754,10 +796,10 @@ private:
                 else if (ctest_.empty()) {
                     if (r.state <= State::NotInCTest) continue;
                     r.state = State::Unclear;
-                    r.evidence = "CTest is switched on but lists no tests; if CI starts " + b.path + " itself, record with --direct " + fs::path(b.path).filename().string();
+                    r.evidence = "CTest is switched on but lists no tests; " + advice(b);
                     undecided = true;
                 } else if (l.offInCTest) set(State::Off, "CTest has it with DISABLED set");
-                else set(State::NotInCTest, "in " + b.path + ", which CTest does not start for this test");
+                else set(State::NotInCTest, "in " + b.path + ", which CTest does not start for this test" + (b.step.empty() ? "" : "; " + advice(b)));
             }
         }
         if (undecided || r.state <= State::NotInCTest) return r;
@@ -842,11 +884,19 @@ private:
         return it != catchByName_.end() && std::any_of(it->second.begin(), it->second.end(), [&](const SourceTest* u) { return u != &t && pointsAt(l, *u); });
     }
 
+    static std::string asciiOnly(std::string s) {
+        s.erase(std::remove_if(s.begin(), s.end(), [](char c) { return c == '?' || static_cast<unsigned char>(c) >= 128; }), s.end());
+        return s;
+    }
+
     bool sameTest(const SourceTest& t, const Listed& l) {
         const bool g = t.framework == Framework::GoogleTest;
         const std::string listed = g ? plainGtestName(l.name) : l.name;
         if (!l.file.empty() && l.line > 0) {
-            if (samePath(t.file, l.file) && l.line >= t.line && l.line <= t.endLine) return true;
+            const bool here = l.line >= t.line && l.line <= t.endLine;
+            if (here && samePath(t.file, l.file)) return true;
+            // Letters outside ASCII reach the list in another encoding, or as question marks.
+            if (here && samePath(asciiOnly(t.file), asciiOnly(l.file)) && asciiOnly(listed) == asciiOnly(g ? t.fullName() : t.name)) return true;
             // doctest reports the line, and the file, that instantiates a template.
             if (t.framework == Framework::Doctest && t.needsInstance()) return startsWith(listed, t.name + "<") || startsWith(listed, "  " + t.name + "<");
             // Older GoogleTest reports the INSTANTIATE line for TEST_P.
@@ -939,6 +989,7 @@ private:
     std::vector<std::string> cmakeFiles_;
     SourceTree tree_;
     std::vector<CTestEntry> ctest_;
+    std::optional<std::map<std::string, std::string>> steps_;        // program -> what starts it besides CTest
     std::vector<Binary> binaries_;
     std::map<std::string, Object> objects_;                          // objects that hold tests
     std::map<std::string, std::vector<std::string>> byFile_;         // source file -> objects
