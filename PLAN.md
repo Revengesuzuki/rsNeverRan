@@ -6,7 +6,7 @@ rsNeverRan compares the GoogleTest, Catch2, doctest and Boost.Test cases written
 
 `record` looks at one finished build. It finds out which files the compiler read, asks each test binary to list its tests, and asks CTest what it would start. `report` merges the records of all CI jobs and lists the tests that none of them contains.
 
-Two classes know how a build is laid out. `build_ninja.cpp` asks Ninja (`-t deps`, `-t query`, `-n`) and handles Multi-Config as one configuration at a time. `build_make.cpp` reads what CMake wrote for make: `DependInfo.cmake`, the `.d` files, `build.make` and `Makefile2`. Both fill the same `BuildGraph`, and everything after that is shared.
+Three classes know how a build is laid out. `build_ninja.cpp` asks Ninja (`-t deps`, `-t query`, `-n`) and handles Multi-Config as one configuration at a time. `build_make.cpp` reads what CMake wrote for make: `DependInfo.cmake`, the `.d` files, `build.make` and `Makefile2`. `build_vs.cpp` reads the `.vcxproj` files and the `CL.read.1.tlog` files of MSBuild. All fill the same `BuildGraph`, and everything after that is shared.
 
 One build is not enough evidence. In a trial on 17 projects, a plain comparison with a single Linux build gave 626 differences. Most of the ones checked by hand were for another system, processor or C++ version. That is why records are merged, and why a test behind `#if` or a CMake condition is listed but does not fail the run unless `--strict` is given.
 
@@ -49,12 +49,15 @@ Missed tests: 193 cases made on purpose in 15 projects of the second trial, none
 
 ## State and next steps
 
-0.3.0 is out (26 December). 131 tests pass on Linux with GCC and Clang, and 130 on macOS and on Windows with Visual C++. New since 0.2.0: Makefile generators, Ninja Multi-Config, doctest, Boost.Test, a trial on Windows.
+0.4.0 is out (26 December). New since 0.3.0: Visual Studio's generator, doctest before 2.3.6, builds with a target that runs every time, Boost.Test tried on macOS and Windows. 139 tests pass on Linux with GCC and Clang. The suite also passes on macOS and on Windows with Visual C++, there with Visual Studio's generator too.
 
-1. More false-alarm trials with doctest and Boost.Test projects. There are far fewer of them behind the current numbers than for GoogleTest and Catch2.
-2. Boost.Test on Windows and macOS. The search for a case in a Visual C++ object follows its name scheme but has not been tried.
-3. Visual Studio's own generator, if a simple source for its object lists turns up (`.tlog` files). Not planned otherwise. Bazel and Meson are not planned.
-4. From 21 January only audit and bug fixes.
+1. The Visual Studio generator has seen this repository and the test projects only. Try it on other projects without putting their names into Actions, for example on a Windows computer or with projects made for the purpose.
+2. Boost.Test with the Visual Studio generator. The test for it runs with Ninja only, because it compiles for a long time.
+3. Tests that a project starts through a custom target instead of CTest (3 of 87 projects) need `--direct`. Perhaps the report can name the target.
+4. Bazel, Meson and Xcode are not planned.
+5. From 21 January only audit and bug fixes.
+
+Fourth trial, 26 December: 22 projects with doctest and 26 with Boost.Test, 12,422 tests of these two, one Linux build each with Ninja, `-O0` and every option that looked like "build the tests". No false alarm. 582 reported, all checked by hand. It found that doctest 1.1 could not be asked and that a header written by an always-running target looked like an unfinished build. The names of earlier trials were not kept, so a few projects may have been in them too. Another 30 projects or so did not configure or compile here and say nothing.
 
 Third trial, 26 December: 26 projects with 10,333 tests on Linux, each built with Ninja, Ninja Multi-Config and Makefiles. No test had different results between the three. 51 tests were reported, all real; 42 of them are left out on purpose by their projects. 4 of the projects on Windows with Visual C++ and the same three kinds of generator (NMake there): no difference and no report. Two test cases written for doctest showed that a lost `SCENARIO` or `TEMPLATE_TEST_CASE` of Catch2 had been "could not be checked"; both are fixed.
 
@@ -79,6 +82,10 @@ Windows without a runner: Wine 9 with the Windows builds of CMake and Ninja and 
 - With several configurations in one directory, the only one that is built is taken. If there are more, `--config` is required, because a guess could hide a test behind `#ifdef NDEBUG`.
 - A doctest program is started only if doctest's runner is in it. doctest cases may sit in the sources of an ordinary program, and that one would do its real work.
 - doctest and Boost.Test resolve or name their own filters, so an entry with a filter is asked or matched. What cannot be resolved counts as started, with a note.
+- MSBuild is not started. `-question` answers whether a build is finished, but it counts custom targets that always run. Times are compared, as with Makefiles.
+- Visual Studio's file lists leave out everything below `TEMP` and `AppData`. A project there is refused, because a changed header would go unnoticed. The tests of this repository use the build directory on Windows for that reason.
+- In Ninja's explanations, a missing `CMakeFiles/NAME` means a custom target that always runs. Any other reason to build again is taken as an unfinished build.
+- The Visual Studio tests take minutes, so CI has its own choice for them.
 - A target name is not a mention of a source file. Only commands the project defines itself, `set`, `list` and `foreach` can turn a bare word into one.
 - A glob whose files go only to a custom target (clang-format, cppcheck) is not a mention.
 - The tool runs a binary only if it links an object that contains tests, and only to list them.
