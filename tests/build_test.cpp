@@ -321,6 +321,19 @@ TEST_P(Project, AHeaderCheckedInEveryBuildIsNoUnfinishedBuild) {
     EXPECT_EQ(record(), 2) << "source changed after the build";
 }
 
+// CMake 3.28 looks for modules in every C++20 source, and Ninja then has more to explain.
+TEST_P(Project, AHeaderCheckedInEveryBuildIsFineWithModuleScanningToo) {
+    cmakeLists("add_custom_target(version BYPRODUCTS ${CMAKE_BINARY_DIR}/version.h COMMAND ${CMAKE_COMMAND} -P ${CMAKE_SOURCE_DIR}/version.cmake)\n"
+               "set(CMAKE_CXX_STANDARD 20)\nadd_executable(t t.cpp)\nadd_dependencies(t version)\ntarget_include_directories(t PRIVATE ${CMAKE_BINARY_DIR})\n"
+               "target_link_libraries(t GTest::gtest_main)\nadd_test(NAME t COMMAND t)\n");
+    write("version.cmake", "file(WRITE version.tmp \"#define VERSION 1\\n\")\nfile(COPY_FILE version.tmp version.h ONLY_IF_DIFFERENT)\n");
+    write("t.cpp", gtest("#include \"version.h\"\nTEST(A, B) {}\n"));
+    ASSERT_TRUE(configure("b", {"-DCMAKE_POLICY_DEFAULT_CMP0155=NEW"}));
+    ASSERT_TRUE(make() && make());
+    EXPECT_EQ(record(), 0);
+    EXPECT_EQ(report(), 0) << text;
+}
+
 TEST_P(Project, TestTargetOutsideAllMustBeBuilt) {
     for (const std::string how : {"add_test(NAME u COMMAND u)", "gtest_discover_tests(u)"}) {
         cmakeLists("add_executable(u EXCLUDE_FROM_ALL u.cpp)\ntarget_link_libraries(u GTest::gtest_main)\n" + how + "\n");
@@ -468,17 +481,22 @@ catch_discover_tests(t)
 add_executable(tagged tagged.cpp)
 target_link_libraries(tagged Catch2::Catch2WithMain)
 add_test(NAME tagged COMMAND tagged "[quick]" --colour-mode none)
+add_executable(by_file one.cpp two.cpp)
+target_link_libraries(by_file Catch2::Catch2WithMain)
+add_test(NAME one COMMAND by_file -\# [\#one])
 )", "Catch2 3 REQUIRED");
     const std::string inc = "#include <catch2/catch_test_macros.hpp>\n#include <catch2/catch_template_test_macros.hpp>\n";
     write("t.cpp", inc + "TEST_CASE(\"plain, with [odd] chars\") {}\nTEST_CASE(\"hidden\", \"[.]\") {}\nSCENARIO(\"story\") {}\nTEMPLATE_TEST_CASE(\"typed\", \"\", int, char) {}\n#if 0\nTEST_CASE(\"guarded\") {}\n#endif\n");
     write("lost.cpp", inc + "TEST_CASE(\"lost by the linker\") {}\nSCENARIO(\"lost story\") {}\nTEMPLATE_TEST_CASE(\"lost type\", \"\", int) {}\n");
+    write("one.cpp", inc + "TEST_CASE(\"in one\") {}\n");
+    write("two.cpp", inc + "TEST_CASE(\"in two\") {}\n");
     write("tagged.cpp", inc + "TEST_CASE(\"q\", \"[quick]\") {}\nTEST_CASE(\"s\", \"[slow]\") {}\n");
     ASSERT_TRUE(configure());
     ASSERT_TRUE(make());
     ASSERT_EQ(record(), 0);
     EXPECT_EQ(report(), 1);
-    EXPECT_EQ(causes, (Causes{{"hidden", "switched-off"}, {"guarded", "compiled-out"}, {"lost by the linker", "not-linked"}, {"Scenario: lost story", "not-linked"}, {"lost type", "not-linked"}, {"s", "not-in-ctest"}})) << text;
-    EXPECT_EQ(seen, 4);
+    EXPECT_EQ(causes, (Causes{{"hidden", "switched-off"}, {"guarded", "compiled-out"}, {"lost by the linker", "not-linked"}, {"Scenario: lost story", "not-linked"}, {"lost type", "not-linked"}, {"s", "not-in-ctest"}, {"in two", "not-in-ctest"}})) << text;
+    EXPECT_EQ(seen, 5);
 }
 #endif
 
@@ -529,6 +547,24 @@ TEST_P(Project, HeadersThatCMakeLooksForItselfAreEnough) {
     ASSERT_EQ(record(), 0);
     EXPECT_EQ(report(), 0) << text;
     EXPECT_EQ(seen, 1);
+}
+
+// The header is forced into every file of the target, so a file nobody compiles shows no framework.
+TEST_P(Project, AForgottenFileThatReliesOnAPrecompiledHeaderIsFound) {
+    write("fixture.h", "#include <gtest/gtest.h>\nstruct Fixture : testing::Test {};\n");
+    write("t/a.cpp", gtest("TEST(A, Runs) {}\n"));
+    write("t/forgotten.cpp", "TEST_F(Fixture, Forgotten) {}\n");
+    write("t/net/forgotten.cpp", "TEST(Net, Forgotten) {}\n");
+    write("t/later.cpp", "TEST(Later, NotBuilt) {}\n");
+    write("t/own.cpp", "#define TEST(a, b) void a##b()\nTEST(Own, Macro) {}\n");
+    write("elsewhere/other.cpp", "TEST(Other, Framework) {}\n");
+    cmakeLists("add_executable(t t/a.cpp)\ntarget_precompile_headers(t PRIVATE fixture.h)\ntarget_link_libraries(t GTest::gtest_main)\nadd_test(NAME t COMMAND t)\n"
+               "add_executable(later EXCLUDE_FROM_ALL t/later.cpp)\ntarget_precompile_headers(later PRIVATE fixture.h)\ntarget_link_libraries(later GTest::gtest_main)\n");
+    ASSERT_TRUE(configure() && make());
+    ASSERT_EQ(record(), 0);
+    EXPECT_EQ(report(), 1);
+    EXPECT_EQ(causes, (Causes{{"Fixture.Forgotten", "no-build-file"}, {"Net.Forgotten", "no-build-file"}, {"Later.NotBuilt", "target-not-built"}})) << text;
+    EXPECT_NE(text.find("Not checked: 2 test macros"), std::string::npos) << text;
 }
 
 // One larger project with the habits of real ones side by side: other output directories and names,
