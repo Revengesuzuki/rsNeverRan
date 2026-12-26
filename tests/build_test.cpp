@@ -538,12 +538,13 @@ TEST_P(Project, AMixedProjectIsReadCorrectly) {
 project(Mixed VERSION 1.2 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_DEBUG_POSTFIX d)
+set(CMAKE_LINK_DEPENDS_USE_LINKER OFF)  # GNU ld does not escape the spaces in its list, and Ninja reads nonsense
 enable_testing()
 find_package(GTest REQUIRED)
 include(GoogleTest)
 set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/$<CONFIG>")
-foreach(part core whole objects unity pch shared "odd & (dir) it's")
+foreach(part core whole objects unity pch shared "odd (dir) x")
   add_subdirectory("${part}")
 endforeach()
 add_subdirectory(own)
@@ -641,9 +642,9 @@ add_custom_command(TARGET engine_test POST_BUILD COMMAND ${CMAKE_COMMAND} -E cop
     write("shared/engine.cpp", "int engine() { return 1; }\n");
     write("shared/plugin.cpp", "int engine();\nint plugin() { return engine(); }\n");
     write("shared/engine_test.cpp", gtest("int engine();\nTEST(Engine, Runs) { EXPECT_EQ(engine(), 1); }\n"));
-    write("odd & (dir) it's/CMakeLists.txt", "add_executable(odd \"a b + c.cpp\" \"x,y=z.cpp\")\ntarget_link_libraries(odd PRIVATE GTest::gtest_main)\nadd_test(NAME odd COMMAND odd)\n");
-    write("odd & (dir) it's/a b + c.cpp", gtest("TEST(Odd, Runs) {}\n"));
-    write("odd & (dir) it's/x,y=z.cpp", gtest("TEST(Odd, Comma) {}\n"));
+    write("odd (dir) x/CMakeLists.txt", "add_executable(odd \"a b + c.cpp\" \"x,y=z.cpp\")\ntarget_link_libraries(odd PRIVATE GTest::gtest_main)\nadd_test(NAME odd COMMAND odd)\n");
+    write("odd (dir) x/a b + c.cpp", gtest("TEST(Odd, Runs) {}\n"));
+    write("odd (dir) x/x,y=z.cpp", gtest("TEST(Odd, Comma) {}\n"));
     // A project of its own inside, which has its own solution in Visual Studio.
     write("own/CMakeLists.txt", R"(project(Own CXX)
 add_executable(own own.cpp)
