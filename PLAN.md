@@ -58,6 +58,18 @@ The whole suite passes for 0.6.3: 208 tests on Linux with GCC and Clang and on m
 2. Bazel, Meson and Xcode are not planned.
 3. From 21 January only audit and bug fixes.
 
+Tenth trial, planned on 27 December, for doctest. These rules were uploaded before the first project was built.
+
+- Questions: does 0.6.3 find the tests with a comma in the name that doctest before 2.4.7 never starts, and does it report anything there that does run? How many false alarms are there in projects with doctest at all? The fourth trial asked the second question with 22 such projects. Their names were not kept, so it is repeated with new ones.
+- Expected: every test whose name has a comma and that `doctest_discover_tests()` registers with such a version is reported, and no other test of the same program is.
+- Source: 12 code searches on GitHub, up to 100 results each. 7 look for a `doctest.h` with a version from 2.3.0 to 2.4.6 in it, 3 for a CMake file that fetches such a version, 2 for `doctest_discover_tests` with any version.
+- Order: the SHA-256 of `rsNeverRan-10:owner/name`, from the bottom, one project per name.
+- Taken: projects with a `CMakeLists.txt` in the top directory, at most 100 MB, whose own CMake files call `doctest_discover_tests`.
+- Build: as in the ninth trial, with 5 minutes to build. The first pass is made with the released 0.6.3.
+- End: 60 projects that passed the filter, 3 hours, or the end of the list.
+- Check: each test that is reported as not started by CTest is started with the arguments CTest has for it, and the number of tests that ran is read from the output of doctest. Every other report is checked by hand as before.
+- Limits: as in the eighth trial.
+
 Ninth trial, planned on 27 December. These rules were uploaded before the first project was built.
 
 - Question: how many reported tests are false alarms in projects that 0.6.2 has never seen? The released 0.6.2 makes the first pass. Numbers after a correction are given next to those of the first pass and do not replace them.
