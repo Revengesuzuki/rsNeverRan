@@ -58,6 +58,20 @@ The whole suite passes for 0.6.2: 203 tests on Linux with GCC and Clang and on m
 2. Bazel, Meson and Xcode are not planned.
 3. From 21 January only audit and bug fixes.
 
+Ninth trial, planned on 27 December. These rules were uploaded before the first project was built.
+
+- Question: how many reported tests are false alarms in projects that 0.6.2 has never seen? The released 0.6.2 makes the first pass. Numbers after a correction are given next to those of the first pass and do not replace them.
+- Known before the start: tests of the filters in `record.cpp` found errors in how 0.6.2 reads the filters of doctest and Boost.Test in CTest commands. They are corrected after the first pass, so it is made with the errors in.
+- Source: 8 code searches on GitHub, up to 100 results each: `path:tests/CMakeLists.txt gtest_discover_tests`, the same with `path:test/CMakeLists.txt`, both paths with `catch_discover_tests`, `path:**/CMakeLists.txt doctest_discover_tests`, `path:**/CMakeLists.txt Boost::unit_test_framework`, `path:tests/CMakeLists.txt gtest_add_tests`, `path:test/CMakeLists.txt GTest::gtest_main add_test`.
+- Left out: every project whose SHA-256 of `rsNeverRan-8:owner/name` is in the lower 45% of all values. The eighth trial took its projects from the bottom and needed 259 of 686, about 38%, so none of its projects can come back. The names of the trials before it were not kept, so a few of those may be in this one. Of several projects with the same name only the first in the list counts.
+- Order: the SHA-256 of `rsNeverRan-9:owner/name`. Projects are taken from the bottom.
+- Skipped without a build: more than 100 MB of files with submodules, no `CMakeLists.txt` in the top directory, fewer than 3 files with tests.
+- Build: Linux on a 64-bit ARM processor, GCC 13, CMake 3.28, Ninja, `-O0`, `BUILD_TESTING=ON` and every option of the project with TEST in its name. Installed beforehand are GoogleTest, Catch2, doctest, Boost and the usual small libraries of Ubuntu 24.04. Nothing is adjusted by hand for one project. Limits: 3 minutes to configure, 8 minutes to build.
+- End: 60 projects that passed the filter, or 3 hours, whichever comes first.
+- Counted apart: not configured, not built, too slow, built without tests, refused by `record`.
+- Check by hand: every reported file, by the rules of the eighth trial. `report` runs a second time with the corrected version on a new record of the same build, and every difference between the two is checked too.
+- Limits: as in the eighth trial.
+
 Eighth trial, planned on 26 December. These rules were uploaded before the first project was built, and the result is added below them.
 
 - Question: how many reported tests are false alarms in projects that 0.6.1 has never seen? The released 0.6.1 makes the first pass. Numbers after a correction are given next to those of the first pass and do not replace them.
