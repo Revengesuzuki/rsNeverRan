@@ -496,6 +496,34 @@ set_tests_properties(plain env off also PROPERTIES WORKING_DIRECTORY "${CMAKE_SO
     EXPECT_EQ(causes, (std::map<std::string, std::string>{{"A.EnvNot", "not-in-ctest"}, {"A.Switched", "switched-off"}, {"A.DISABLED_Off", "switched-off"}})) << text;
 }
 
+// "all" is finished, and CTest has entries for programs that are not part of it.
+TEST_P(Project, ProgramsOutsideAllDoNotMakeTheBuildUnfinished) {
+    cmakeLists(R"(
+add_executable(t t.cpp)
+target_link_libraries(t GTest::gtest_main)
+add_test(NAME t COMMAND t)
+add_executable(slow EXCLUDE_FROM_ALL slow.cpp)
+target_link_libraries(slow GTest::gtest_main)
+gtest_discover_tests(slow)
+add_executable(plain EXCLUDE_FROM_ALL plain.cpp)
+target_link_libraries(plain GTest::gtest_main)
+set_target_properties(plain PROPERTIES OUTPUT_NAME other)
+add_test(NAME "plain one" COMMAND plain)
+if(GHOST)
+  add_test(NAME ghost COMMAND ${CMAKE_BINARY_DIR}/nowhere/t)
+endif()
+)");
+    write("t.cpp", gtest("TEST(A, Runs) {}\n"));
+    write("slow.cpp", gtest("TEST(Slow, NotBuilt) {}\n"));
+    write("plain.cpp", gtest("TEST(Plain, NotBuilt) {}\n"));
+    ASSERT_TRUE(configure() && make());
+    ASSERT_EQ(record(), 0);
+    EXPECT_EQ(report(), 1);
+    EXPECT_EQ(causes, (Causes{{"Slow.NotBuilt", "target-not-built"}, {"Plain.NotBuilt", "target-not-built"}})) << text;
+    ASSERT_TRUE(configure("b", {"-DGHOST=ON"}) && make());
+    EXPECT_EQ(record(), 2) << "nothing says where that program comes from";
+}
+
 // Whatever a program does when it is asked for its tests, the answer is never a pass.
 TEST_P(Project, ProgramsThatAnswerBadlyAreNamed) {
     cmakeLists("foreach(n fails hangs crowds)\n  add_executable(${n} ${n}.cpp)\n  target_link_libraries(${n} GTest::gtest)\n  add_test(NAME ${n} COMMAND ${n})\nendforeach()\n");
@@ -808,6 +836,51 @@ TEST_P(SeveralConfigurations, AreRecordedOneAtATime) {
     EXPECT_EQ(record(), 2) << "Debug or Release?";
     ASSERT_EQ(record("b", {"--config", "Release"}), 0);
     EXPECT_EQ(report({"--strict", "b.json"}), 0) << text;
+}
+
+// Sources, file names, directories, test plans and #if that differ between the configurations.
+TEST_P(SeveralConfigurations, EachHasItsOwnTests) {
+    cmakeLists(R"(
+add_library(lib STATIC lost.cpp)
+target_link_libraries(lib GTest::gtest)
+add_executable(t t.cpp $<$<CONFIG:Release>:release_only.cpp>)
+target_link_libraries(t lib GTest::gtest_main)
+set_target_properties(t PROPERTIES DEBUG_POSTFIX _d RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}/out")
+add_test(NAME t COMMAND t)
+add_executable(debug debug.cpp)
+target_link_libraries(debug GTest::gtest_main)
+add_test(NAME debug COMMAND debug CONFIGURATIONS Debug)
+add_executable(found found.cpp)
+target_link_libraries(found GTest::gtest_main)
+gtest_discover_tests(found)
+)");
+    write("t.cpp", gtest("TEST(A, Always) {}\n#ifdef NDEBUG\nTEST(A, InRelease) {}\n#else\nTEST(A, InDebug) {}\n#endif\n"));
+    write("release_only.cpp", gtest("TEST(Release, File) {}\n"));
+    write("lost.cpp", gtest("TEST(Lost, Everywhere) {}\n"));
+    write("debug.cpp", gtest("TEST(Debug, Planned) {}\n"));
+    write("found.cpp", gtest("TEST(Found, ByCMake) {}\n"));
+    ASSERT_TRUE(configure("b", {"-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDebugDLL"}));
+    // One after the other: gtest_discover_tests() has one list for all configurations, that of the last build.
+    ASSERT_TRUE(make());
+    ASSERT_EQ(record("b", {"--config", "Debug", "--job", "debug", "-o", "debug.json"}), 0);
+    ASSERT_EQ(run({RSNR_CMAKE, "--build", "b", "--config", "Release"}, dir.path(), std::chrono::seconds(300)).code, 0);
+    ASSERT_EQ(record("b", {"--config", "Release", "--job", "release", "-o", "release.json"}), 0);
+    EXPECT_EQ(report({"debug.json"}), 1);
+    EXPECT_EQ(causes, (Causes{{"A.InRelease", "compiled-out"}, {"Release.File", "condition-false"}, {"Lost.Everywhere", "not-linked"}})) << text;
+    EXPECT_EQ(seen, 4) << text;
+    EXPECT_EQ(report({"release.json"}), 1);
+    EXPECT_EQ(causes, (Causes{{"A.InDebug", "compiled-out"}, {"Debug.Planned", "not-in-ctest"}, {"Lost.Everywhere", "not-linked"}})) << text;
+    EXPECT_EQ(seen, 4) << text;
+    EXPECT_EQ(report({"debug.json", "release.json"}), 1);
+    EXPECT_EQ(causes, (Causes{{"Lost.Everywhere", "not-linked"}})) << text;
+    EXPECT_EQ(seen, 6) << text;
+    // A change makes both unfinished, and building one of them finishes only that one.
+    write("found.cpp", gtest("TEST(Found, ByCMake) {}\nTEST(Found, Later) {}\n"));
+    EXPECT_EQ(record("b", {"--config", "Debug"}), 2);
+    EXPECT_EQ(record("b", {"--config", "Release"}), 2);
+    ASSERT_TRUE(make());
+    EXPECT_EQ(record("b", {"--config", "Debug"}), 0);
+    EXPECT_EQ(record("b", {"--config", "Release"}), 2);
 }
 
 static std::vector<std::string> generators() {
