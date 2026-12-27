@@ -388,7 +388,7 @@ private:
         for (fs::recursive_directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec), end; it != end; it.increment(ec)) {
             if (it->path().filename() != "CTestTestfile.cmake") continue;
             for (const auto& l : splitLines(readFile(it->path())))
-                for (const std::string& start : {"add_test(" + test + " \"", "add_test([=[" + test + "]=] \""})
+                for (const std::string& start : {"add_test(" + test + " \"", "add_test([=[" + test + "]=] \"", "add_test(\"" + test + "\" \""})
                     if (const std::string line = trim(l); startsWith(line, start) && missing_.count(inBuild(line.substr(start.size(), line.find('"', start.size()) - start.size())))) return true;
         }
         return false;
@@ -535,9 +535,12 @@ private:
             for (const auto& x : chosen)
                 if (auto it = byName.find(noBackslash(x.name)); it != byName.end()) for (auto* t : it->second) mark(*t, c->disabled, true);
         }
+        const std::string begin = b.empty.substr(std::min(b.empty.size(), b.empty.find('=') + 1)) + ";";
+        const bool cut = std::any_of(b.tests.begin(), b.tests.end(), [&](const Listed& t) { return startsWith(t.name, begin); });
         if (!b.empty.empty())
             notes_.push_back(b.path + ": CTest starts it with " + b.empty + ", which selects no test, and doctest calls that a pass" +
-                             (b.knowsCommas == false ? ". Before version 2.4.7 it cannot select a test with a comma in its name" : ""));
+                             (b.knowsCommas == false ? ". Before version 2.4.7 it cannot select a test with a comma in its name" : "") +
+                             (cut ? ". CMake cut the name of that test at a semicolon" : ""));
     }
 
     // doctest: --test-case=a,b*  --test-suite-exclude=x  -tc=... and the same with dt- in front.
