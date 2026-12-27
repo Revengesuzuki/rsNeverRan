@@ -5,6 +5,7 @@
 #include <cctype>
 #include <cstdlib>
 #include <deque>
+#include <functional>
 #include <iterator>
 #include <optional>
 #include <set>
@@ -25,6 +26,7 @@ struct Listed {  // one test as a binary reports it
     bool off = false;
     bool inCTest = false;
     bool offInCTest = false;
+    std::vector<std::string> needs;  // Boost.Test: cases and suites that have to pass first
 };
 
 struct Binary {
@@ -35,6 +37,8 @@ struct Binary {
     bool boost = false;
     std::string error;  // why it could not be listed
     std::string step;   // the custom target or command that starts it, if CTest does not
+    std::string empty;  // a doctest filter in CTest that selects nothing
+    std::optional<bool> knowsCommas;  // doctest: does it read \, in a filter as a comma?
     std::vector<Listed> tests;
 };
 
@@ -467,6 +471,11 @@ private:
                 else if (startsWith(a, "--gtest_also_run_disabled_tests")) alsoOff = true;
                 else rest.push_back(a);
             }
+            // Asked for help or for a list, no program runs a test.
+            if (std::any_of(rest.begin(), rest.end(), [&](const std::string& a) {
+                    return startsWith(a, "--list-") || startsWith(a, "--list_") || a == "--gtest_list_tests" || a == "--help" || (!b.gtest && a == "-?") || (b.catch2 && a == "-h") ||
+                           (b.boost && (startsWith(a, "--help=") || a == "--version"));
+                })) continue;
             if (b.gtest && !filter.empty()) {
                 if (filter.find_first_of("*?:-") == filter.npos) {
                     if (auto it = byName.find(noBackslash(filter)); it != byName.end()) for (auto* t : it->second) mark(*t, c->disabled, alsoOff);
@@ -475,7 +484,6 @@ private:
                 }
                 continue;
             }
-            if (std::any_of(rest.begin(), rest.end(), [](const std::string& a) { return startsWith(a, "--list-") || a == "--gtest_list_tests"; })) continue;
             if (b.doctest) {
                 creditDoctest(b, c, rest, relisted);
                 continue;
@@ -489,8 +497,9 @@ private:
                 for (auto& t : b.tests) mark(t, c->disabled, alsoOff);
                 continue;
             }
+            const bool shard = startsWith(spec[0], "--shard-");
             bool found = false;
-            for (const auto& a : spec)
+            if (!shard) for (const auto& a : spec)
                 if (auto it = byName.find(noBackslash(a)); it != byName.end()) {
                     for (auto* t : it->second) { mark(*t, c->disabled, true); }
                     found = true;
@@ -508,33 +517,53 @@ private:
             for (const auto& x : chosen)
                 if (auto it = byName.find(noBackslash(x.name)); it != byName.end()) for (auto* t : it->second) mark(*t, c->disabled, true);
         }
+        if (!b.empty.empty())
+            notes_.push_back(b.path + ": CTest starts it with " + b.empty + ", which selects no test, and doctest calls that a pass" +
+                             (b.knowsCommas == false ? ". Before version 2.4.7 it cannot select a test with a comma in its name" : ""));
     }
 
     // doctest: --test-case=a,b*  --test-suite-exclude=x  -tc=... and the same with dt- in front.
     void creditDoctest(Binary& b, const CTestEntry* c, const std::vector<std::string>& args, int& relisted) {
         static const std::set<std::string> filters{"tc", "test-case", "tce", "test-case-exclude", "sf", "source-file", "sfe", "source-file-exclude", "ts", "test-suite",
-                                                   "tse", "test-suite-exclude", "cs", "case-sensitive", "ns", "no-skip", "ob", "order-by", "f", "first", "l", "last"};
+                                                   "tse", "test-suite-exclude", "cs", "case-sensitive", "ns", "no-skip", "ob", "order-by", "rs", "rand-seed", "f", "first", "l", "last", "c", "count"};
+        static const std::set<std::string> silent{"h", "v", "version", "lr", "list-reporters"};
         std::vector<std::string> chosen;
-        std::string key;
+        std::string only;
         for (const auto& a : args) {
-            key = a.substr(0, a.find('='));
+            std::string key = a.substr(0, a.find('='));
             key.erase(0, std::min(key.size(), key.find_first_not_of('-')));
             if (startsWith(key, "dt-")) key.erase(0, 3);
-            if (a[0] == '-' && filters.count(key)) chosen.push_back(a);
+            if (a.empty() || a[0] != '-') continue;
+            if (key == "ltc" || key == "list-test-cases" || key == "lts" || key == "list-test-suites") return;
+            const std::string value = a.find('=') == a.npos ? "" : lower(a.substr(a.find('=') + 1));
+            if ((key == "nr" || key == "no-run") && value != "0" && value != "false" && value != "off" && value != "no") return;
+            // No test runs with these, unless the program gives them a meaning of its own.
+            if (silent.count(key)) {
+                const auto r = start(b, c, {a, "--dt-list-test-cases"});
+                if (r.started && !r.timedOut && r.out.find("[doctest] listing all test case names") == r.out.npos) return;
+            }
+            if (!filters.count(key)) continue;
+            chosen.push_back(a);
+            only = key == "tc" || key == "test-case" ? a.substr(std::min(a.size(), a.find('=') + 1)) : "";
         }
         auto start = [&](Listed& t) { if (c->disabled) t.offInCTest = true; else { t.inCTest = true; t.off = false; } };
         if (chosen.empty()) {
             for (auto& t : b.tests) if (!t.off) start(t);
             return;
         }
-        if (chosen.size() == 1 && (key == "tc" || key == "test-case" || startsWith(chosen[0], "--test-case=")) && chosen[0].find_first_of("*?") == std::string::npos) {
-            std::string name = chosen[0].substr(chosen[0].find('=') + 1);  // a comma in a name is written \,
-            bool several = false;
-            for (std::size_t i = 0; i < name.size(); ++i) several |= name[i] == ',' && (i == 0 || name[i - 1] != '\\');
-            if (!several) {
-                bool found = false;
-                for (auto& t : b.tests) if (!t.off && lower(trim(noBackslash(t.name))) == lower(trim(noBackslash(name)))) { start(t); found = true; }
-                if (found) return;
+        if (chosen.size() == 1 && !only.empty() && only.find_first_of("*?") == only.npos) {
+            // doctest_discover_tests() writes a comma in a name as \, but doctest reads that only since 2.4.7.
+            bool comma = false, several = false;
+            for (std::size_t i = 0; i < only.size(); ++i) (i && only[i - 1] == '\\' ? comma : several) |= only[i] == ',';
+            bool found = false;
+            if (!several && (!comma || b.knowsCommas.value_or(false)))
+                for (auto& t : b.tests) if (!t.off && lower(noBackslash(t.name)) == lower(noBackslash(only))) { start(t); found = true; }
+            if (found) return;
+            if (!several && comma && b.knowsCommas == false) return;
+            if (!several && comma) {
+                std::vector<Listed> some;
+                const auto same = [&](const Listed& t) { return !t.off && lower(noBackslash(t.name)) == lower(noBackslash(only)); };
+                if (std::any_of(b.tests.begin(), b.tests.end(), same) && askDoctest(b, c, chosen, some)) b.knowsCommas = std::any_of(some.begin(), some.end(), same);
             }
         }
         std::vector<Listed> some;
@@ -543,6 +572,7 @@ private:
             for (auto& t : b.tests) if (!t.off) start(t);
             return;
         }
+        if (some.empty() && !chosen.empty() && b.empty.empty()) b.empty = chosen[0];
         for (const auto& x : some) for (auto& t : b.tests) if (t.name == x.name && t.line == x.line && t.file == x.file) start(t);
     }
     static std::string lower(std::string s) {
@@ -567,6 +597,7 @@ private:
             }
             return true;
         }
+        if (r.out.find("</doctest>") == r.out.npos) return false;  // it stopped in the middle
         for (const auto& l : splitLines(r.out)) {
             if (!startsWith(trim(l), "<TestCase ")) continue;
             auto attribute = [&](const std::string& name) {
@@ -597,51 +628,89 @@ private:
         std::move(all.begin(), all.end(), std::back_inserter(b.tests));
     }
 
-    // Boost.Test: --run_test=suite/case, -t suite, --run_test=a*
+    // Boost.Test: --run_test=suite/case,case2:other -t suite --run_test=a*
     void creditBoost(Binary& b, const CTestEntry* c, const std::vector<std::string>& args) {
         std::vector<std::string> filters;
-        for (const auto& [k, v] : c->env) if (k == "BOOST_TEST_RUN_FILTERS" && v) filters.push_back(*v);
+        bool given = false;
+        auto add = [&](const std::string& f) {
+            given = true;
+            for (std::size_t at = 0, to; at <= f.size(); at = to + 1) {
+                to = std::min(f.size(), f.find(':', at));
+                if (to > at || f.empty()) filters.push_back(f.substr(at, to - at));
+            }
+        };
         for (std::size_t i = 0; i < args.size() && args[i] != "--"; ++i) {
-            if (startsWith(args[i], "--run_test=")) filters.push_back(args[i].substr(11));
-            else if ((args[i] == "--run_test" || args[i] == "-t") && i + 1 < args.size()) filters.push_back(args[++i]);
-            else if (startsWith(args[i], "-t")) filters.push_back(args[i].substr(args[i][2] == '=' ? 3 : 2));
-            else if (startsWith(args[i], "--list_")) return;
+            // Every option can be shortened as long as it is clear, and --ru is.
+            const auto eq = args[i].find('=');
+            if (eq != args[i].npos && eq >= 4 && startsWith("--run_test", args[i].substr(0, eq))) add(args[i].substr(eq + 1));
+            else if ((args[i] == "--run_test" || args[i] == "-t") && i + 1 < args.size()) add(args[++i]);
+            else if (startsWith(args[i], "-t")) add(args[i].substr(args[i][2] == '=' ? 3 : 2));
         }
+        // The variable is read only without the option.
+        if (!given) for (const auto& [k, v] : c->env) if (k == "BOOST_TEST_RUN_FILTERS" && v) add(*v);
         auto start = [&](Listed& t) { if (c->disabled) t.offInCTest = true; else { t.inCTest = true; t.off = false; } };
         for (const auto& f : filters)
-            if (f.empty() || f.find_first_of(":!+@,") != f.npos) {
+            if (f.empty() || f.find_first_of("!+@") != f.npos) {
                 notes_.push_back(b.path + ": some CTest entries use a test filter that could not be resolved; all its tests are counted as started");
                 filters.clear();
                 break;
             }
-        for (auto& t : b.tests) {
-            if (filters.empty()) { if (!t.off) start(t); continue; }
-            // A filter names a case or a suite with everything in it. "*" stays inside one level.
-            for (const auto& f : filters) {
-                std::string_view want = f, have = t.name;
-                bool same = true;
-                while (same && !want.empty()) {
-                    const auto w = want.find('/'), h = have.find('/');
-                    std::string_view level = have.substr(0, h);
-                    same = !have.empty() && (wildcardMatch(want.substr(0, w), level) || wildcardMatch(want.substr(0, w), level.substr(0, level.find('<'))));
-                    want = w == want.npos ? std::string_view{} : want.substr(w + 1);
-                    have = h == have.npos ? std::string_view{} : have.substr(h + 1);
-                }
-                // Naming a suite does not switch on what is disabled inside it.
-                if (same && (!t.off || have.empty())) start(t);
-            }
+        if (filters.empty()) {
+            for (auto& t : b.tests) if (!t.off) start(t);
+            return;
         }
+        // A filter names a case or a suite with everything in it, also what is disabled there, and
+        // the tests these depend on. "*" stays inside one level, a comma separates names in one level.
+        std::set<const Listed*> chosen;
+        std::deque<std::string> todo;
+        auto choose = [&](Listed& t) {
+            if (!chosen.insert(&t).second) return;
+            start(t);
+            todo.insert(todo.end(), t.needs.begin(), t.needs.end());
+        };
+        for (auto& t : b.tests)
+            if (std::any_of(filters.begin(), filters.end(), [&](const std::string& f) { return boostFilterMatches(f, t.name); })) choose(t);
+        for (; !todo.empty(); todo.pop_front())
+            for (auto& t : b.tests) if (t.name == todo.front() || startsWith(t.name, todo.front() + "/")) choose(t);
+    }
+
+    static bool boostFilterMatches(const std::string& filter, const std::string& name) {
+        auto split = [](const std::string& s, char by) {
+            std::vector<std::string> v;
+            for (std::size_t at = 0, to; at < s.size(); at = to + 1) {
+                to = std::min(s.size(), s.find(by, at));
+                if (to > at) v.push_back(s.substr(at, to - at));
+            }
+            return v;
+        };
+        const auto want = split(filter, '/'), have = split(name, '/');
+        if (want.empty() || want.size() > have.size()) return false;
+        for (std::size_t i = 0; i < want.size(); ++i) {
+            const auto names = split(want[i], ',');
+            // A "*" anywhere but at the start or the end is an ordinary character.
+            if (std::none_of(names.begin(), names.end(), [&](std::string n) {
+                    const std::string& h = have[i];
+                    const bool front = n[0] == '*', back = n.back() == '*';
+                    if (n == "*") return true;
+                    n = n.substr(front, n.size() - front - back);
+                    return front && back ? h.find(n) != h.npos : front ? endsWith(h, n) : back ? startsWith(h, n) : h == n;
+                })) return false;
+        }
+        return true;
     }
 
     void listBoost(Binary& b, const CTestEntry* like) {
         const auto r = start(b, like, {"--list_content=DOT"}, true);
         const auto at = r.out.find("digraph G {");
-        if (!r.started || r.timedOut || at == r.out.npos) {
+        int open = 0;  // braces, each on a line of its own
+        if (at != r.out.npos) for (const auto& l : splitLines(std::string_view(r.out).substr(at))) open += l == "{" || startsWith(l, "digraph G {") ? 1 : l == "}" ? -1 : 0;
+        if (!r.started || r.timedOut || at == r.out.npos || open > 0) {
             b.error = "it did not answer --list_content=DOT";
             return;
         }
         // tu3[...,color=green,label="name|file(line)|labels: @x"];  then  tu2 -> tu3;
-        struct Unit { Listed test; std::string parent; bool suite = false; };
+        // tu3 -> tu4[color=red,style=dotted,constraint=false];  tu3 depends on tu4
+        struct Unit { Listed test; std::string parent; bool suite = false; std::vector<std::string> needs; };
         std::map<std::string, Unit> units;
         for (const auto& l : splitLines(std::string_view(r.out).substr(at))) {
             if (const auto arrow = l.find(" -> "); startsWith(l, "tu") && arrow != l.npos && l.find('[') == l.npos) {
@@ -651,6 +720,10 @@ private:
                 continue;
             }
             const auto open = l.find('['), label = l.find(",label=\"");
+            if (const auto arrow = l.find(" -> "); startsWith(l, "tu") && arrow < open && label == l.npos) {
+                units[l.substr(0, arrow)].needs.push_back(l.substr(arrow + 4, open - arrow - 4));
+                continue;
+            }
             if (!startsWith(l, "tu") || open == l.npos || label == l.npos) continue;
             Listed& x = units[l.substr(0, open)].test;
             const std::string text = l.substr(label + 8, l.rfind('"') - label - 8);
@@ -664,11 +737,27 @@ private:
             x.file = place.substr(0, paren);
             x.line = std::atoi(place.c_str() + paren + 1);
         }
-        for (const auto& [id, u] : units) {
+        // The first unit is the program itself and not part of a filter.
+        auto path = [&](const Unit& u) {
+            std::string name = u.test.name;
+            for (auto p = units.find(u.parent); p != units.end() && !p->second.parent.empty(); p = units.find(p->second.parent)) name = p->second.test.name + "/" + name;
+            return name;
+        };
+        // A case that depends on something disabled is never started.
+        std::function<bool(const std::string&, int)> waits = [&](const std::string& id, int depth) {
+            const Unit& u = units[id];
+            return (!u.parent.empty() && waits(u.parent, depth)) ||
+                   (depth < 100 && std::any_of(u.needs.begin(), u.needs.end(), [&](const std::string& n) { return units[n].test.off || waits(n, depth + 1); }));
+        };
+        std::vector<std::string> ids;
+        for (const auto& [id, _] : units) ids.push_back(id);
+        for (const auto& id : ids) {
+            const Unit& u = units[id];
             if (u.suite || u.parent.empty() || u.test.line == 0) continue;
             Listed x = u.test;
-            // The first unit is the program itself and not part of a filter.
-            for (auto p = units.find(u.parent); p != units.end() && !p->second.parent.empty(); p = units.find(p->second.parent)) x.name = p->second.test.name + "/" + x.name;
+            x.name = path(u);
+            x.off = x.off || waits(id, 0);
+            for (const Unit* p = &u; !p->parent.empty(); p = &units[p->parent]) for (const auto& n : p->needs) x.needs.push_back(path(units[n]));
             b.tests.push_back(std::move(x));
         }
         if (b.tests.empty()) notes_.push_back(b.path + " lists no tests at all");
@@ -680,14 +769,17 @@ private:
                                                       "-D", "--min-duration", "-f", "--input-file", "-c", "--section", "-v", "--verbosity", "--order", "--rng-seed",
                                                       "--colour-mode", "--use-colour", "--wait-for-keypress", "--shard-count", "--shard-index", "--benchmark-samples",
                                                       "--benchmark-resamples", "--benchmark-confidence-interval", "--benchmark-warmup-time"};
-        std::vector<std::string> spec;
+        std::vector<std::string> spec, shard;  // the list has only the tests of its shard
         bool namesAsTags = false;  // adds the tag [#file] to each test, which the spec may ask for
         for (std::size_t i = 0; i < args.size(); ++i) {
-            if (takesValue.count(args[i])) ++i;
+            const bool value = takesValue.count(args[i]) && i + 1 < args.size();
+            if (startsWith(args[i], "--shard-")) shard.insert(shard.end(), args.begin() + static_cast<std::ptrdiff_t>(i), args.begin() + static_cast<std::ptrdiff_t>(i + 1 + value));
+            if (value) ++i;
             else if (args[i] == "-#" || args[i] == "--filenames-as-tags") namesAsTags = true;
             else if (!args[i].empty() && args[i][0] != '-') spec.push_back(args[i]);
         }
         if (namesAsTags && !spec.empty()) spec.insert(spec.begin(), "-#");
+        spec.insert(spec.begin(), shard.begin(), shard.end());
         return spec;
     }
 
@@ -695,7 +787,7 @@ private:
         const fs::path tmp = scratch_ / "list.json";
         std::error_code ec;
         fs::remove(tmp, ec);
-        auto r = start(b, like, {"--gtest_list_tests", "--gtest_output=json:" + tmp.string()});
+        auto r = start(b, like, {"--gtest_list_tests", "--gtest_filter=*", "--gtest_output=json:" + tmp.string()});
         if (!whyNotListed(b, r)) return;
         if (r.out.find("[==========]") != r.out.npos) { b.error = "it ran its tests instead of listing them"; return; }
         if (fs::exists(tmp)) {
@@ -744,6 +836,7 @@ private:
             args.insert(args.end(), {"--list-tests", "--reporter", "xml"});
             auto r = start(b, like, args);
             if (r.out.find("<MatchingTests") == r.out.npos) return false;
+            if (r.out.find("</MatchingTests>") == r.out.npos && r.out.find("<MatchingTests/>") == r.out.npos) { b.error = "it stopped in the middle of its list"; return true; }
             const auto& x = r.out;
             for (std::size_t p = 0; (p = x.find("<TestCase>", p)) != x.npos;) {
                 auto e = x.find("</TestCase>", p);
@@ -785,7 +878,7 @@ private:
             }
         // The long list has files and lines, but wraps them at 80 columns.
         const auto full = ask({"--list-tests", "--verbosity", "high"}).out;
-        if (found.empty() && full.find("test case") == full.npos && ask({"--list-tests"}).out.find("test case") == std::string::npos) {
+        if (full.find("test case") == full.npos && ask({"--list-tests"}).out.find("test case") == std::string::npos) {
             b.error = "it did not answer --list-tests";
             return false;
         }
