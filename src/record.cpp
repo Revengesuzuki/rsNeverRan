@@ -255,6 +255,7 @@ private:
         std::vector<std::string> existing;
         for (const auto& [t, how] : linked) {
             if (how.kind != BuildGraph::Kind::Program) continue;
+            if (!fs::exists(build_ / t)) missing_.insert(foldCase(t));
             Binary b;
             b.path = t;
             std::set<std::string> seen{t};
@@ -369,11 +370,28 @@ private:
             }
             for (const auto& p : t["properties"].items())
                 if (p["name"].string() == "ENVIRONMENT_MODIFICATION") for (const auto& e : p["value"].items()) modify(c.env, e.string());
-            // CTest leaves the command out when the program is missing. It fails on such a
-            // test itself, so this is a half-built tree and not a lost test.
-            if (c.command.empty() && !c.disabled) unfinished("CTest cannot find the program for its test " + t["name"].string());
+            // CTest leaves the command out when the program is missing. If the program belongs to a
+            // target outside "all", its tests are not built. Otherwise nobody knows what is missing.
+            if (c.command.empty() && !c.disabled && !startsOptionalTarget(dir, t["name"].string())) unfinished("CTest cannot find the program for its test " + t["name"].string());
             ctest_.push_back(std::move(c));
         }
+    }
+
+    // "all" is finished here, so a program that is not there is not part of it.
+    bool startsOptionalTarget(const fs::path& dir, const std::string& test) const {
+        const std::string mark = "_NOT_BUILT";  // what gtest_discover_tests() and the like write before the first build
+        if (endsWith(test, mark)) {
+            const std::string target = test.substr(0, test.size() - mark.size()) + ".dir/";
+            return std::any_of(notBuilt_.begin(), notBuilt_.end(), [&](const auto& o) { return startsWith(o.second, target) || o.second.find("/" + target) != o.second.npos; });
+        }
+        std::error_code ec;
+        for (fs::recursive_directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec), end; it != end; it.increment(ec)) {
+            if (it->path().filename() != "CTestTestfile.cmake") continue;
+            for (const auto& l : splitLines(readFile(it->path())))
+                for (const std::string& start : {"add_test(" + test + " \"", "add_test([=[" + test + "]=] \""})
+                    if (const std::string line = trim(l); startsWith(line, start) && missing_.count(inBuild(line.substr(start.size(), line.find('"', start.size()) - start.size())))) return true;
+        }
+        return false;
     }
 
     // Did the project call enable_testing()? Then an empty list is no plan but a question.
@@ -1139,6 +1157,7 @@ private:
     std::map<std::string, std::vector<std::string>> byFile_;         // source file -> objects
     std::map<std::string, std::vector<std::string>> holders_;        // object or library -> test binaries
     std::map<std::string, std::pair<std::string, bool>> library_;    // object -> library, is it static
+    std::set<std::string> missing_;                                   // programs that were not built
     std::map<std::string, std::string> notBuilt_;                    // source file -> missing object
     std::map<std::string, std::string> pathCache_, byFoldedName_, bytes_;
     std::map<std::string, std::vector<std::string>> includers_;
