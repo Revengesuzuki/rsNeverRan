@@ -9,7 +9,7 @@ New tests compare what a record says about a CTest entry with what the program d
 - An entry with `--help`, `--version`, `--count`, `--no-run` or a list option starts no test.
 - A Boost.Test case that depends on a disabled one does not run, and neither does one named without its type, `typed` for `typed<int>`.
 - `--run=x` is short for `--run_test=x`. `BOOST_TEST_RUN_FILTERS` counts only without that option.
-- `--shard-count` of Catch2 leaves tests out.
+- `--shard-count` of Catch2 with a fixed order leaves tests out.
 
 And tests that were reported although they run:
 

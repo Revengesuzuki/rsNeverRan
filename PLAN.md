@@ -50,9 +50,9 @@ Missed tests: 193 cases made on purpose in 15 projects of the second trial, none
 
 ## State and next steps
 
-0.6.2 is out (27 December). What each version changed is in [CHANGELOG.md](CHANGELOG.md).
+0.6.3 is out (27 December). What each version changed is in [CHANGELOG.md](CHANGELOG.md).
 
-The whole suite passes for 0.6.2: 203 tests on Linux with GCC and Clang and on macOS, 246 on Windows with Visual C++ and all four generators in one run of 19 minutes (3 of them skipped, for file names outside ASCII with Ninja and NMake). To repeat that run, choose `windows` and enter `.` as the name.
+The whole suite passes for 0.6.3: 208 tests on Linux with GCC and Clang and on macOS, 256 on Windows with Visual C++ and all four generators in one run of 14 minutes (3 of them skipped, for file names outside ASCII with Ninja and NMake). To repeat that run, choose `windows` and enter `.` as the name.
 
 1. Try the Visual Studio generator on other people's projects on a Windows computer. Their names must not go into Actions, and there is no such computer to use yet.
 2. Bazel, Meson and Xcode are not planned.
@@ -71,6 +71,12 @@ Ninth trial, planned on 27 December. These rules were uploaded before the first 
 - Counted apart: not configured, not built, too slow, built without tests, refused by `record`.
 - Check by hand: every reported file, by the rules of the eighth trial. `report` runs a second time with the corrected version on a new record of the same build, and every difference between the two is checked too.
 - Limits: as in the eighth trial.
+
+Result, 27 December. The searches gave 679 projects, 319 were left after the exclusions. The first 112 of them were needed for 60 that passed the filter, and only 11 of those could be recorded. So 60 more were taken from the same list by the same rules, up to the 225th project. Skipped were 45 that were too large, 24 without a `CMakeLists.txt` in the top directory, 34 with fewer than 3 test files and 2 that could not be cloned. Of the 120, 78 did not configure, 20 did not compile or link, 3 were too slow, 2 were built without their tests, 1 was refused and 16 were recorded with them.
+
+First pass with 0.6.2: 610 tests reported in 2 projects, all real, no false alarm. 601 are in one project, a copy of another one. 104 of these are in a directory nobody adds, exactly as many as in a project of an earlier trial, so it was probably counted there under another name. In the 16 projects: 8,298 tests, 6,791 in the build, 888 listed, 9 not checked (one program stops with exit code 134, one ignores its arguments and runs its tests). 0.6.3 gives the same report for all of them.
+
+Filters, 27 December. The changes of `record.cpp` that no test had noticed were mostly in the code for filters. Four tests now start a program with a command line, collect the names it prints, and compare them with what `record` says about a CTest entry with that command line: 132 command lines, and a few with environment variables. Tried with GoogleTest 1.14 and 1.15, Catch2 3.4, 3.7 and 3.12, doctest 2.3.6, 2.4.0, 2.4.11 and 2.4.12, Boost.Test 1.75, 1.83, 1.87 and 1.89. What was wrong is in the changelog. In Boost.Test 1.65 one thing is different: a case does not run when it is chosen alone and its suite depends on something else. A fifth test has programs that answer with nothing, with noise, with half a list, with a crash or not at all.
 
 Eighth trial, planned on 26 December. These rules were uploaded before the first project was built, and the result is added below them.
 
