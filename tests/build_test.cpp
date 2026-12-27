@@ -986,9 +986,11 @@ TEST_P(OneGenerator, Catch2SpecsMeanWhatItDoesWithThem) {
     ASSERT_TRUE(configure() && make());
     for (const auto& args : std::vector<std::vector<std::string>>{
              {}, {"a one"}, {"a*"}, {"[x]"}, {"~[x]"}, {"[x],[y]"}, {"b\\, c"}, {"hidden"}, {"[.]"}, {"a one", "--durations", "yes"}, {"-r", "compact", "a two"}, {"-s", "[y]"}, {"-c", "a one"},
-             {"--shard-count", "2", "--shard-index", "0"}, {"--shard-count", "2", "--shard-index", "1", "[x]"}, {"--shard-count=2", "a one"}, {"--shard-count", "2", "--shard-index", "1", "a one"},
+             {"--order", "decl", "--shard-count", "2", "--shard-index", "0"}, {"--order=lex", "--shard-count", "2", "--shard-index", "1", "[x]"}, {"--shard-count=2", "--order=decl", "a one"},
+             {"--shard-count", "2", "--shard-index", "1", "a one", "--order", "decl"}, {"--order", "rand", "--rng-seed", "7", "--shard-count", "2"},
              {"--list-tests"}, {"--list-tags", "[x]"}, {"--help"}, {"-h"}, {"-?"}, {"no such test"}})
         EXPECT_EQ(recorded("t", args), ran("t", args)) << ::testing::PrintToString(args);
+    EXPECT_EQ(recorded("t", {"--shard-count", "2"}).size(), 3u) << "which half is a matter of chance";
 }
 #endif
 
