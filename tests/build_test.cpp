@@ -99,6 +99,27 @@ protected:
         return v;
     }
 
+    // The same for everything CTest starts.
+    Names ranByCTest() const {
+        Names v;
+        for (const auto& l : splitLines(run({(fs::path(RSNR_CMAKE).parent_path() / "ctest").string(), "-V", "-C", "Debug"}, dir.path() / "b").out))
+            if (const auto at = l.find(": RAN "); at != l.npos) v.insert(trim(l.substr(at + 6)));
+        return v;
+    }
+    Names recordedAsRunning() {
+        if (record() != 0) return {"not recorded"};
+        const Json j = Json::parse(readFile(dir.path() / "b.json"));
+        Names v;
+        for (const auto& t : j["tests"].items()) if (t["state"].string() == "runs") v.insert(t["name"].string());
+        return v;
+    }
+    // One test case per name, written as in the source, each of which prints its name.
+    static std::string printing(const std::vector<std::string>& names) {
+        std::string s = "#include <cstdio>\n";
+        for (const auto& n : names) s += "TEST_CASE(\"" + n + "\") { std::puts(\"RAN " + n + "\"); }\n";
+        return s;
+    }
+
     TempDir dir;
     std::map<std::string, std::string> causes;
     std::string text;
@@ -537,7 +558,8 @@ TEST(Record, RefusesOtherGenerators) {
 
 // Catch2 v2 is one header of 18,000 lines. This one answers the same questions in the same form.
 TEST_P(Project, Catch2VersionTwoFindsTestsByFileAndLine) {
-    cmakeLists("add_library(l STATIC lost.cpp)\nadd_executable(t t.cpp)\ntarget_link_libraries(t l)\nadd_test(NAME t COMMAND t)\n");
+    cmakeLists("add_library(l STATIC lost.cpp)\nadd_executable(t t.cpp)\ntarget_link_libraries(t l)\nadd_test(NAME t COMMAND t)\n"
+               "add_executable(escaped escaped.cpp)\nadd_test(NAME e1 COMMAND escaped [==[v\\[0\\]]==])\nadd_test(NAME e2 COMMAND escaped [==[v\\[1\\]]==])\nadd_test(NAME p COMMAND escaped p)\n");
     write("catch/catch.hpp", R"(#pragma once
 #include <cstdio>
 #include <cstring>
@@ -548,17 +570,18 @@ inline std::vector<Case>& cases() { static std::vector<Case> v; return v; }
 #define RSNR_JOIN(a, b) RSNR_JOIN2(a, b)
 #define TEST_CASE(n, tags) static void RSNR_JOIN(test, __LINE__)(); static int RSNR_JOIN(reg, __LINE__) = (cases().push_back({n, tags, __FILE__, __LINE__}), 0); static void RSNR_JOIN(test, __LINE__)()
 inline int answer(int c, char** v) {
-    bool names = false, list = false, high = false, hidden = false;
+    bool names = false, list = false, high = false, hidden = false, none = false;
     for (int i = 1; i < c; ++i) {
         names |= !std::strcmp(v[i], "--list-test-names-only");
         list |= !std::strcmp(v[i], "--list-tests");
         high |= !std::strcmp(v[i], "high");
         hidden |= !std::strcmp(v[i], "[.]");
         if (!std::strcmp(v[i], "--reporter")) return 255;
+        none |= v[i][0] != '-' && std::strchr(v[i], '\\');  // as in 2.9.2, where an escaped name selects nothing
     }
     int n = 0;
     for (auto& t : cases()) {
-        if ((t.tags[0] == '[' && t.tags[1] == '.') != hidden) continue;
+        if (none || (t.tags[0] == '[' && t.tags[1] == '.') != hidden) continue;
         ++n;
         if (names) std::printf("%s\n", t.name);
         if (list) std::printf("  %s\n", t.name);
@@ -570,12 +593,13 @@ inline int answer(int c, char** v) {
 )");
     write("t.cpp", "#include \"catch/catch.hpp\"\nTEST_CASE(\"same\", \"\") {}\n#ifdef __cplusplus\nTEST_CASE(\"slow\", \"[.slow]\") {}\n#endif\nint main(int c, char** v) { return answer(c, v); }\n");
     write("lost.cpp", "#include \"catch/catch.hpp\"\n\n\n\nTEST_CASE(\"same\", \"\") {}\n");
+    write("escaped.cpp", "#include \"catch/catch.hpp\"\nTEST_CASE(\"v[0]\", \"\") {}\nTEST_CASE(\"v[1]\", \"\") {}\nTEST_CASE(\"p\", \"\") {}\nint main(int c, char** v) { return answer(c, v); }\n");
     ASSERT_TRUE(configure());
     ASSERT_TRUE(make());
     ASSERT_EQ(record(), 0);
     EXPECT_EQ(report(), 1) << text;
-    EXPECT_EQ(seen, 1);
-    EXPECT_EQ(causes, (Causes{{"slow", "switched-off"}, {"same", "not-linked"}})) << text;
+    EXPECT_EQ(seen, 2);
+    EXPECT_EQ(causes, (Causes{{"slow", "switched-off"}, {"same", "not-linked"}, {"v[0]", "not-in-ctest"}, {"v[1]", "not-in-ctest"}})) << text;
 }
 
 #ifdef RSNR_HAVE_CATCH2
@@ -1040,19 +1064,73 @@ TEST_P(OneGenerator, GoogleTestFiltersMeanWhatItDoesWithThem) {
     EXPECT_EQ(recorded("t", {}, "DISABLED TRUE"), Names{});
 }
 
+TEST_P(OneGenerator, WhatCTestCannotReadIsNamed) {
+    cmakeLists("add_executable(t t.cpp)\ntarget_link_libraries(t GTest::gtest_main)\nadd_test(NAME t COMMAND t)\n");
+    write("t.cpp", gtest("TEST(A, B) {}\n"));
+    ASSERT_TRUE(configure() && make());
+    dir.write("b/CTestTestfile.cmake", "add_test([==[a]==]b]==] t)\n");  // catch_discover_tests() writes this for the name a]==]b
+    const auto r = run({RSNR_PROGRAM, "record", "--build", "b", "--job", "b", "-o", "b.json"}, dir.path(), std::chrono::seconds(60), {}, true);
+    EXPECT_EQ(r.code, 2);
+    EXPECT_NE(r.out.find("CTestTestfile.cmake:1"), r.out.npos) << r.out;
+    EXPECT_NE(r.out.find("not separated"), r.out.npos) << r.out;
+}
+
+// The name of a type in a suite may be any text, and GoogleTest takes ":" and "-" in it for a filter.
+TEST_P(OneGenerator, DiscoveredGoogleTestsWithOddNamesAreCompared) {
+    cmakeLists("add_executable(t t.cpp)\ntarget_link_libraries(t GTest::gtest_main)\ngtest_discover_tests(t)\n");
+    const std::vector<std::pair<std::string, std::string>> suites{
+        {"Plain", "int"}, {"Space", "unsigned int"}, {"Colon", "std::string"}, {"Minus", "big-endian"}, {"Semicolon", "a; b"}, {"Comma", "a, b"}, {"Bracket", "int[2]"}, {"Both", "[a;b]"},
+        {"Quote", "a \\\"b\\\""}, {"Star", "int*"}, {"Dollar", "${x}"}, {"Hash", "a#b"}, {"Backslash", "a\\\\b"}};
+    std::string code = "#include <cstdio>\n";
+    // One type of this suite runs, so the test counts as started. The other one is in the note.
+    code += "struct SomeNames { template <class T> static std::string GetName(int i) { return i ? \"a::b\" : \"b\"; } };\ntemplate <class T> class Some : public testing::Test {};\n"
+            "using Two = testing::Types<int, char>;\nTYPED_TEST_SUITE(Some, Two, SomeNames);\nTYPED_TEST(Some, X) { std::puts(\"RAN Some.X\"); }\n";
+    for (const auto& [suite, name] : suites)
+        code += "struct " + suite + "Name { template <class T> static std::string GetName(int) { return \"" + name + "\"; } };\ntemplate <class T> class " + suite + " : public testing::Test {};\n"
+                "TYPED_TEST_SUITE(" + suite + ", testing::Types<int>, " + suite + "Name);\nTYPED_TEST(" + suite + ", X) { std::puts(\"RAN " + suite + ".X\"); }\n";
+    write("t.cpp", gtest(code));
+    ASSERT_TRUE(configure() && make());
+    const Names ran = ranByCTest();
+    EXPECT_EQ(ran.count("Plain.X"), 1u);
+    EXPECT_EQ(ran.count("Colon.X"), 0u);
+    EXPECT_EQ(recordedAsRunning(), ran);
+    EXPECT_EQ(report(), 1);
+    EXPECT_EQ(causes["Colon.X"], "not-in-ctest");
+    EXPECT_NE(text.find("--gtest_filter=Some/a::b.X, which selects no test, and GoogleTest calls that a pass. It reads"), text.npos) << text;
+    EXPECT_NE(text.find("The same goes for --gtest_filter=Colon/std::string.X"), text.npos) << text;
+    EXPECT_NE(text.find("--gtest_filter=Minus/big-endian.X"), text.npos) << text;
+}
+
 #ifdef RSNR_HAVE_CATCH2
+TEST_P(OneGenerator, DiscoveredCatch2TestsWithOddNamesAreCompared) {
+    cmakeLists("include(Catch)\nadd_executable(t t.cpp)\ntarget_link_libraries(t Catch2::Catch2WithMain)\ncatch_discover_tests(t)\n", "Catch2 3 REQUIRED");
+    write("t.cpp", "#include <catch2/catch_test_macros.hpp>\n" + printing({"plain", "a, b", "a; b", "v[0]", "v[0;1]", "[x] first", "say \\\"x\\\"", "\\\"quoted\\\"", "back\\\\slash", "a\\\\, b",
+                                                                            "star*", "a#b", "$x", "${HOME}", "it's", "p(q)", "x < y & z", "in [0, 1)", "after it"}));
+    ASSERT_TRUE(configure() && make());
+    const Names ran = ranByCTest();
+    EXPECT_EQ(ran.count("plain"), 1u);
+    EXPECT_EQ(recordedAsRunning(), ran);
+    // Catch2 3.4 to 3.7 lose the names after an unpaired bracket too, and give them all to one CTest entry.
+    if (!ran.count("after it")) {
+        EXPECT_EQ(report(), 1);
+        EXPECT_NE(text.find("CMake took several names for one"), text.npos) << text;
+    }
+}
+
 TEST_P(OneGenerator, Catch2SpecsMeanWhatItDoesWithThem) {
     cmakeLists("add_executable(t t.cpp)\ntarget_link_libraries(t Catch2::Catch2WithMain)\nadd_test(NAME t COMMAND t)\n", "Catch2 3 REQUIRED");
     write("t.cpp", "#include <catch2/catch_test_macros.hpp>\n#include <cstdio>\nTEST_CASE(\"a one\", \"[x]\") { std::puts(\"RAN a one\"); }\nTEST_CASE(\"a two\", \"[y]\") { std::puts(\"RAN a two\"); }\n"
-                   "TEST_CASE(\"b, c\", \"[x]\") { std::puts(\"RAN b, c\"); }\nTEST_CASE(\"hidden\", \"[.][x]\") { std::puts(\"RAN hidden\"); }\n");
+                   "TEST_CASE(\"b, c\", \"[x]\") { std::puts(\"RAN b, c\"); }\nTEST_CASE(\"hidden\", \"[.][x]\") { std::puts(\"RAN hidden\"); }\n"
+                   "TEST_CASE(\"v[0]\") { std::puts(\"RAN v[0]\"); }\nTEST_CASE(\"\\\"q\\\"\") { std::puts(\"RAN \\\"q\\\"\"); }\nTEST_CASE(\"~n\") { std::puts(\"RAN ~n\"); }\n"
+                   "TEST_CASE(\"a*\") { std::puts(\"RAN a*\"); }\nTEST_CASE(\"b\\\\s\") { std::puts(\"RAN b\\\\s\"); }\n");
     ASSERT_TRUE(configure() && make());
     for (const auto& args : std::vector<std::vector<std::string>>{
-             {}, {"a one"}, {"a*"}, {"[x]"}, {"~[x]"}, {"[x],[y]"}, {"b\\, c"}, {"hidden"}, {"[.]"}, {"a one", "--durations", "yes"}, {"-r", "compact", "a two"}, {"-s", "[y]"}, {"-c", "a one"},
+             {}, {"a one"}, {"a*"}, {"[x]"}, {"~[x]"}, {"[x],[y]"}, {"b\\, c"}, {"b, c"}, {"v\\[0\\]"}, {"v[0]"}, {"\"q\""}, {"~n"}, {"exclude:a one"}, {"b\\\\s"}, {"b\\s"}, {"A ONE"}, {"hidden"}, {"[.]"}, {"a one", "--durations", "yes"}, {"-r", "compact", "a two"}, {"-s", "[y]"}, {"-c", "a one"},
              {"--order", "decl", "--shard-count", "2", "--shard-index", "0"}, {"--order=lex", "--shard-count", "2", "--shard-index", "1", "[x]"}, {"--shard-count=2", "--order=decl", "a one"},
              {"--shard-count", "2", "--shard-index", "1", "a one", "--order", "decl"}, {"--order", "rand", "--rng-seed", "7", "--shard-count", "2"},
              {"--list-tests"}, {"--list-tags", "[x]"}, {"--help"}, {"-h"}, {"-?"}, {"no such test"}})
         EXPECT_EQ(recorded("t", args), ran("t", args)) << ::testing::PrintToString(args);
-    EXPECT_EQ(recorded("t", {"--shard-count", "2"}).size(), 3u) << "which half is a matter of chance";
+    EXPECT_EQ(recorded("t", {"--shard-count", "2"}).size(), 8u) << "which half is a matter of chance";
 }
 #endif
 
@@ -1077,6 +1155,17 @@ TEST_P(OneGenerator, DoctestFiltersMeanWhatItDoesWithThem) {
     EXPECT_EQ(report(), 1);
     EXPECT_EQ(causes["a one"], "switched-off");
     EXPECT_EQ(causes["a two"], "not-in-ctest");
+}
+
+TEST_P(OneGenerator, DiscoveredDoctestsWithOddNamesAreCompared) {
+    cmakeLists("include(doctest)\nadd_executable(t t.cpp)\ntarget_link_libraries(t doctest::doctest)\ndoctest_discover_tests(t)\n", "doctest REQUIRED");
+    write("t.cpp", "#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN\n#include <doctest/doctest.h>\n" + printing({"plain", "a, b", "a; b", "v[0]", "v[0;1]", "[x] first", "say \\\"x\\\"", "\\\"quoted\\\"",
+                                                                                                       "back\\\\slash", "a\\\\, b", "star*", "a#b", "$x", "${HOME}", "it's", "p(q)", "x < y & z"}));
+    ASSERT_TRUE(configure() && make());
+    const Names ran = ranByCTest();
+    EXPECT_EQ(ran.count("plain"), 1u);
+    EXPECT_EQ(ran.count("a; b"), 0u);
+    EXPECT_EQ(recordedAsRunning(), ran);
 }
 
 TEST_P(Project, Doctest) {
@@ -1113,7 +1202,7 @@ target_link_libraries(app product)
                               {"lost type", "not-linked"}, {"quick but not started", "not-in-ctest"}, {"slow", "not-in-ctest"}, {"inside the product", "compiled-out"},
                               {"never", "compiled-out"}, {"cut; here", "not-in-ctest"}})) << text;
     EXPECT_EQ(seen, 7);
-    EXPECT_NE(text.find("CMake cut the name of that test at a semicolon"), text.npos) << text;
+    EXPECT_NE(text.find("CMake cut the name of a test at a semicolon"), text.npos) << text;
     EXPECT_FALSE(fs::exists(dir.path() / "b" / program("started"))) << "a program without test cases was run";
 }
 #endif

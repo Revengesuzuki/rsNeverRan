@@ -37,8 +37,9 @@ struct Binary {
     bool boost = false;
     std::string error;  // why it could not be listed
     std::string step;   // the custom target or command that starts it, if CTest does not
-    std::string empty;  // a doctest filter in CTest that selects nothing
+    std::vector<std::string> empty;  // the filters in CTest that select nothing
     std::optional<bool> knowsCommas;  // doctest: does it read \, in a filter as a comma?
+    std::optional<bool> knowsEscapes;  // Catch2: does it read a backslash in a spec? 2.9.2 does not.
     std::vector<Listed> tests;
 };
 
@@ -355,7 +356,15 @@ private:
             const auto at = startsWith(r.out, "{") ? 0 : r.out.find("\n{");
             j = Json::parse(at == r.out.npos ? std::string_view(r.out) : std::string_view(r.out).substr(at));
         } catch (const std::runtime_error& e) {
-            throw CannotCheck(std::string("CTest did not list its tests: ") + e.what());
+            // A name with "]==]" in it is enough for a file that CMake cannot read.
+            const std::string all = run(args, dir, std::chrono::seconds(300), {}, true).out;
+            std::string why;
+            if (const auto at = all.find("CMake Error"); at != all.npos)
+                for (const auto& l : splitLines(std::string_view(all).substr(at))) {
+                    if (startsWith(l, "Call Stack") || why.size() > 500) break;
+                    if (!trim(l).empty()) why += (why.empty() ? "" : " ") + trim(l);
+                }
+            throw CannotCheck("CTest did not list its tests: " + (why.empty() ? e.what() : why));
         }
         for (const auto& t : j["tests"].items()) {
             CTestEntry c;
@@ -472,12 +481,15 @@ private:
 
     void credit(Binary& b, const std::vector<std::pair<const CTestEntry*, std::size_t>>& starts) {
         std::map<std::string, std::vector<Listed*>> byName;
-        for (auto& t : b.tests) byName[noBackslash(t.name)].push_back(&t);
+        for (auto& t : b.tests) byName[b.catch2 ? lower(t.name) : noBackslash(t.name)].push_back(&t);
         auto mark = [](Listed& t, bool disabled, bool alsoOff) {
             if (disabled) t.offInCTest = true;
             else { t.inCTest = true; if (alsoOff) t.off = false; }
         };
-        int relisted = 0;
+        std::chrono::steady_clock::duration asked{};  // time spent on asking the program what a filter means
+        auto selectsNothing = [&](const CTestEntry* c, const std::string& filter) {
+            if (!c->disabled) b.empty.push_back(filter);
+        };
         for (const auto& [c, at] : starts) {
             std::string filter;
             bool alsoOff = false;
@@ -495,15 +507,17 @@ private:
                            (b.boost && (startsWith(a, "--help=") || a == "--version"));
                 })) continue;
             if (b.gtest && !filter.empty()) {
+                bool any = false;
                 if (filter.find_first_of("*?:-") == filter.npos) {
-                    if (auto it = byName.find(noBackslash(filter)); it != byName.end()) for (auto* t : it->second) mark(*t, c->disabled, alsoOff);
+                    if (auto it = byName.find(noBackslash(filter)); it != byName.end()) for (auto* t : it->second) { mark(*t, c->disabled, alsoOff); any = true; }
                 } else {
-                    for (auto& t : b.tests) if (gtestFilterMatches(filter, t.name)) mark(t, c->disabled, alsoOff);
+                    for (auto& t : b.tests) if (gtestFilterMatches(filter, t.name)) { mark(t, c->disabled, alsoOff); any = true; }
                 }
+                if (!any && std::none_of(rest.begin(), rest.end(), [](const std::string& a) { return startsWith(a, "--gtest_fail_if_no_test_selected"); })) selectsNothing(c, "--gtest_filter=" + filter);
                 continue;
             }
             if (b.doctest) {
-                creditDoctest(b, c, rest, relisted);
+                if (const std::string none = creditDoctest(b, c, rest, asked); !none.empty()) selectsNothing(c, none);
                 continue;
             }
             if (b.boost) {
@@ -516,35 +530,72 @@ private:
                 continue;
             }
             const bool shard = std::any_of(spec.begin(), spec.end(), [](const std::string& a) { return startsWith(a, "--shard-"); });
-            bool found = false;
-            if (!shard) for (const auto& a : spec)
-                if (auto it = byName.find(noBackslash(a)); it != byName.end()) {
-                    for (auto* t : it->second) { mark(*t, c->disabled, true); }
-                    found = true;
-                }
-            if (found) continue;
-            // A tag or wildcard: let Catch2 resolve its own spec.
+            const auto name = spec.size() == 1 && !shard ? plainCatchName(spec[0]) : std::nullopt;
+            const auto named = name ? byName.find(lower(*name)) : byName.end();
+            const bool escaped = name && *name != spec[0];
+            if (named != byName.end() && (!escaped || b.knowsEscapes.value_or(false))) {
+                for (auto* t : named->second) mark(*t, c->disabled, true);
+                continue;
+            }
+            // A tag, a wildcard or a name that is not escaped: let Catch2 resolve its own spec.
             std::vector<Listed> chosen;
-            if (++relisted <= 50) listCatch(b, c, spec, chosen);
-            if (relisted > 50 || !b.error.empty()) {
+            const bool ask = asked < opt_.listTimeout;
+            if (ask) {
+                const auto begin = std::chrono::steady_clock::now();
+                listCatch(b, c, spec, chosen);
+                asked += std::chrono::steady_clock::now() - begin;
+            }
+            if (!ask || !b.error.empty()) {
                 b.error.clear();
                 notes_.push_back(b.path + ": some CTest entries use a test spec that could not be resolved; all its tests are counted as started");
                 for (auto& t : b.tests) mark(t, c->disabled, false);
                 continue;
             }
+            if (named != byName.end() && escaped) b.knowsEscapes = !chosen.empty();
+            if (chosen.empty() && !shard) selectsNothing(c, spec.back());
             for (const auto& x : chosen)
-                if (auto it = byName.find(noBackslash(x.name)); it != byName.end()) for (auto* t : it->second) mark(*t, c->disabled, true);
+                if (auto it = byName.find(lower(x.name)); it != byName.end()) for (auto* t : it->second) mark(*t, c->disabled, true);
         }
-        const std::string begin = b.empty.substr(std::min(b.empty.size(), b.empty.find('=') + 1)) + ";";
-        const bool cut = std::any_of(b.tests.begin(), b.tests.end(), [&](const Listed& t) { return startsWith(t.name, begin); });
-        if (!b.empty.empty())
-            notes_.push_back(b.path + ": CTest starts it with " + b.empty + ", which selects no test, and doctest calls that a pass" +
-                             (b.knowsCommas == false ? ". Before version 2.4.7 it cannot select a test with a comma in its name" : "") +
-                             (cut ? ". CMake cut the name of that test at a semicolon" : ""));
+        if (b.empty.empty()) return;
+        std::string why;
+        if (b.knowsCommas == false) why = ". Before version 2.4.7 it cannot select a test with a comma in its name";
+        bool split = false, joined = false, cut = false;
+        for (const auto& f : b.empty) {
+            const std::string asks = f.substr(b.catch2 ? 0 : f.find('=') + 1);
+            split |= b.gtest && asks.find_first_of(":-") != asks.npos && byName.count(noBackslash(asks));
+            joined |= asks.find(';') != asks.npos && asks.find_first_of("[]") < asks.find(';');
+            cut |= std::any_of(b.tests.begin(), b.tests.end(), [&](const Listed& t) { return startsWith(t.name, asks + ";"); });
+        }
+        if (split) why += ". It reads \":\" and \"-\" in the name of a test as parts of the filter";
+        if (joined) why += ". CMake took several names for one, because a square bracket in the first has no partner";  // "in [0, 1)"
+        if (cut) why += ". CMake cut the name of a test at a semicolon";
+        const std::size_t shown = std::min<std::size_t>(b.empty.size(), 5);
+        for (std::size_t i = 1; i < shown; ++i) why += (i == 1 ? ". The same goes for " : i + 1 == b.empty.size() ? " and " : ", ") + brief(b.empty[i]);
+        if (shown < b.empty.size()) why += " and " + std::to_string(b.empty.size() - shown) + " more";
+        // Catch2 fails then since version 3.
+        notes_.push_back(b.path + ": CTest starts it with " + brief(b.empty[0]) + ", which selects no test" + (b.gtest ? ", and GoogleTest calls that a pass" : b.doctest ? ", and doctest calls that a pass" : "") + why);
+    }
+
+    static std::string brief(const std::string& s) {
+        std::size_t n = 100;
+        while (n < s.size() && (s[n] & 0xC0) == 0x80) --n;  // not in the middle of a letter
+        return n < s.size() ? s.substr(0, n) + "..." : s;
+    }
+
+    // The name in a spec of Catch2 that is nothing but a name, with everything special escaped.
+    static std::optional<std::string> plainCatchName(const std::string& spec) {
+        std::string name;
+        for (std::size_t i = 0; i < spec.size(); ++i) {
+            if (spec[i] == '\\' ? ++i == spec.size() : std::string_view("[],\"~*").find(spec[i]) != std::string_view::npos) return std::nullopt;
+            name += spec[i];
+        }
+        if (name.empty() || startsWith(name, "exclude:") || trim(name) != name) return std::nullopt;
+        return name;
     }
 
     // doctest: --test-case=a,b*  --test-suite-exclude=x  -tc=... and the same with dt- in front.
-    void creditDoctest(Binary& b, const CTestEntry* c, const std::vector<std::string>& args, int& relisted) {
+    // Gives back a filter that selects no test, if there is one.
+    std::string creditDoctest(Binary& b, const CTestEntry* c, const std::vector<std::string>& args, std::chrono::steady_clock::duration& asked) {
         static const std::set<std::string> filters{"tc", "test-case", "tce", "test-case-exclude", "sf", "source-file", "sfe", "source-file-exclude", "ts", "test-suite",
                                                    "tse", "test-suite-exclude", "cs", "case-sensitive", "ns", "no-skip", "ob", "order-by", "rs", "rand-seed", "f", "first", "l", "last", "c", "count"};
         static const std::set<std::string> silent{"h", "v", "version", "lr", "list-reporters"};
@@ -555,13 +606,13 @@ private:
             key.erase(0, std::min(key.size(), key.find_first_not_of('-')));
             if (startsWith(key, "dt-")) key.erase(0, 3);
             if (a.empty() || a[0] != '-') continue;
-            if (key == "ltc" || key == "list-test-cases" || key == "lts" || key == "list-test-suites") return;
+            if (key == "ltc" || key == "list-test-cases" || key == "lts" || key == "list-test-suites") return {};
             const std::string value = a.find('=') == a.npos ? "" : lower(a.substr(a.find('=') + 1));
-            if ((key == "nr" || key == "no-run") && value != "0" && value != "false" && value != "off" && value != "no") return;
+            if ((key == "nr" || key == "no-run") && value != "0" && value != "false" && value != "off" && value != "no") return {};
             // No test runs with these, unless the program gives them a meaning of its own.
             if (silent.count(key)) {
                 const auto r = start(b, c, {a, "--dt-list-test-cases"});
-                if (r.started && !r.timedOut && r.out.find("[doctest] listing all test case names") == r.out.npos) return;
+                if (r.started && !r.timedOut && r.out.find("[doctest] listing all test case names") == r.out.npos) return {};
             }
             if (!filters.count(key)) continue;
             chosen.push_back(a);
@@ -570,31 +621,38 @@ private:
         auto start = [&](Listed& t) { if (c->disabled) t.offInCTest = true; else { t.inCTest = true; t.off = false; } };
         if (chosen.empty()) {
             for (auto& t : b.tests) if (!t.off) start(t);
-            return;
+            return {};
         }
         if (chosen.size() == 1 && !only.empty() && only.find_first_of("*?") == only.npos) {
             // doctest_discover_tests() writes a comma in a name as \, but doctest reads that only since 2.4.7.
+            // Any other backslash is left to doctest.
             bool comma = false, several = false;
-            for (std::size_t i = 0; i < only.size(); ++i) (i && only[i - 1] == '\\' ? comma : several) |= only[i] == ',';
+            for (std::size_t i = 0; i < only.size(); ++i) {
+                (i && only[i - 1] == '\\' ? comma : several) |= only[i] == ',';
+                several |= only[i] == '\\' && (i + 1 == only.size() || only[i + 1] != ',');
+            }
             bool found = false;
             if (!several && (!comma || b.knowsCommas.value_or(false)))
-                for (auto& t : b.tests) if (!t.off && lower(noBackslash(t.name)) == lower(noBackslash(only))) { start(t); found = true; }
-            if (found) return;
-            if (!several && comma && b.knowsCommas == false) return;
+                for (auto& t : b.tests) if (!t.off && lower(t.name) == lower(noBackslash(only))) { start(t); found = true; }
+            if (found) return {};
+            if (!several && comma && b.knowsCommas == false) return chosen[0];
             if (!several && comma) {
                 std::vector<Listed> some;
-                const auto same = [&](const Listed& t) { return !t.off && lower(noBackslash(t.name)) == lower(noBackslash(only)); };
+                const auto same = [&](const Listed& t) { return !t.off && lower(t.name) == lower(noBackslash(only)); };
                 if (std::any_of(b.tests.begin(), b.tests.end(), same) && askDoctest(b, c, chosen, some)) b.knowsCommas = std::any_of(some.begin(), some.end(), same);
             }
         }
         std::vector<Listed> some;
-        if (++relisted > 50 || !askDoctest(b, c, chosen, some)) {
+        const auto begin = std::chrono::steady_clock::now();
+        const bool answered = asked < opt_.listTimeout && askDoctest(b, c, chosen, some);
+        asked += std::chrono::steady_clock::now() - begin;
+        if (!answered) {
             notes_.push_back(b.path + ": some CTest entries use a test filter that could not be resolved; all its tests are counted as started");
             for (auto& t : b.tests) if (!t.off) start(t);
-            return;
+            return {};
         }
-        if (some.empty() && !chosen.empty() && b.empty.empty()) b.empty = chosen[0];
         for (const auto& x : some) for (auto& t : b.tests) if (t.name == x.name && t.line == x.line && t.file == x.file) start(t);
+        return some.empty() ? chosen[0] : "";
     }
     static std::string lower(std::string s) {
         for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
