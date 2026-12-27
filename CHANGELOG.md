@@ -1,5 +1,11 @@
 # Changes
 
+## 0.6.4 (27 December 2026)
+
+A build was refused as unfinished if CTest has an entry for a program that is not part of `all`, for example a target with `EXCLUDE_FROM_ALL` and `gtest_discover_tests()`. It is recorded now, and the tests of that program are reported with "Target exists but was never built". An entry for a program that no target makes is still a reason to refuse.
+
+`doctest_discover_tests()` cuts the name of a test at a semicolon and registers the pieces. No piece selects a test, so the test never runs. It was reported before, and the note now says why.
+
 ## 0.6.3 (27 December 2026)
 
 New tests compare what a record says about a CTest entry with what the program does when it is started that way, for 130 command lines of GoogleTest, Catch2, doctest and Boost.Test. They found tests that were called started and never run:
