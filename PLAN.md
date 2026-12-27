@@ -50,9 +50,9 @@ Missed tests: 193 cases made on purpose in 15 projects of the second trial, none
 
 ## State and next steps
 
-0.6.3 is out (27 December). What each version changed is in [CHANGELOG.md](CHANGELOG.md).
+0.6.4 is out (27 December). What each version changed is in [CHANGELOG.md](CHANGELOG.md).
 
-The whole suite passes for 0.6.3: 208 tests on Linux with GCC and Clang and on macOS, 256 on Windows with Visual C++ and all four generators in one run of 14 minutes (3 of them skipped, for file names outside ASCII with Ninja and NMake). To repeat that run, choose `windows` and enter `.` as the name.
+The whole suite passes for 0.6.4: 209 tests on Linux with GCC and Clang and on macOS, 258 on Windows with Visual C++ and all four generators in one run of about 15 minutes (3 of them skipped, for file names outside ASCII with Ninja and NMake). To repeat that run, choose `windows` and enter `.` as the name.
 
 1. Try the Visual Studio generator on other people's projects on a Windows computer. Their names must not go into Actions, and there is no such computer to use yet.
 2. Bazel, Meson and Xcode are not planned.
@@ -69,6 +69,16 @@ Tenth trial, planned on 27 December, for doctest. These rules were uploaded befo
 - End: 60 projects that passed the filter, 3 hours, or the end of the list.
 - Check: each test that is reported as not started by CTest is started with the arguments CTest has for it, and the number of tests that ran is read from the output of doctest. Every other report is checked by hand as before.
 - Limits: as in the eighth trial.
+
+Result, 27 December. The searches gave 551 projects with different names. 251 were needed for 60 that passed the filter: 84 had no `CMakeLists.txt` in the top directory, 73 do not call `doctest_discover_tests`, 32 were too large, 2 could not be cloned. Of the 60, 19 did not configure, 9 did not compile or link, 1 was too slow, 7 were built without their tests and 24 were recorded with them.
+
+The first question stays open. 13 of the 24 have tests with a comma in the name, 91 of them, but all with doctest 2.4.7 or later. Only one of the 24 has an older version, 2.4.6, and no such name. So the error is shown with doctest 2.4.0 and a sample project, and not with a project of somebody else.
+
+The check found something else. 6 tests in 2 projects have a semicolon in the name. `doctest_discover_tests()` cuts such a name there and registers the pieces, with doctest 2.4.12 and 2.5.3 as well, and no piece selects a test. 0.6.3 reports these 6, and it reports no other test of these programs. For 12 projects every entry that CTest has was started: 758 of 770 run a test, and the other 12 are the pieces of the 6 names.
+
+First pass: 1,473 tests, 1,435 in the build, 7 reported in 3 projects, all real, 28 listed, 3 not checked.
+
+Why 104 of the 120 projects of the ninth trial could not be recorded, counted from their logs: 78 do not configure (55 miss a package, 4 need a newer CMake, 3 a download or toolchain, 16 another compiler, system or tool or have an error of their own), 13 do not compile, 6 miss a header, 1 does not link, 3 are too slow, and 2 have tests that no option with TEST in its name switches on. The last one shows a gap in rsNeverRan: a program outside `all` with an entry in CTest. It was found in the seventh trial already, and 0.6.4 closes it.
 
 Ninth trial, planned on 27 December. These rules were uploaded before the first project was built.
 
