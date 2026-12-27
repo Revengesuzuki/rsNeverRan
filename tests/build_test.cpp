@@ -363,20 +363,6 @@ TEST_P(Project, AHeaderCheckedInEveryBuildIsFineWithModuleScanningToo) {
     EXPECT_EQ(report(), 0) << text;
 }
 
-TEST_P(Project, TestTargetOutsideAllMustBeBuilt) {
-    for (const std::string how : {"add_test(NAME u COMMAND u)", "gtest_discover_tests(u)"}) {
-        cmakeLists("add_executable(u EXCLUDE_FROM_ALL u.cpp)\ntarget_link_libraries(u GTest::gtest_main)\n" + how + "\n");
-        write("u.cpp", gtest("TEST(A, B) {}\n"));
-        fs::remove_all(dir.path() / "b");
-        ASSERT_TRUE(configure());
-        ASSERT_TRUE(make());
-        EXPECT_EQ(record(), 2) << how;
-        ASSERT_TRUE(make("b", "u"));
-        ASSERT_EQ(record(), 0) << how;
-        EXPECT_EQ(report(), 0) << text;
-    }
-}
-
 TEST_P(Project, GlobbedProjectsAreCheckedToo) {
     cmakeLists("file(GLOB S CONFIGURE_DEPENDS *.cpp)\nadd_executable(t ${S})\ntarget_link_libraries(t GTest::gtest_main)\nadd_test(NAME t COMMAND t)\nadd_custom_target(always ALL COMMAND ${CMAKE_COMMAND} -E true)\n");
     write("a.cpp", gtest("TEST(A, A) {}\n"));
@@ -520,6 +506,9 @@ endif()
     ASSERT_EQ(record(), 0);
     EXPECT_EQ(report(), 1);
     EXPECT_EQ(causes, (Causes{{"Slow.NotBuilt", "target-not-built"}, {"Plain.NotBuilt", "target-not-built"}})) << text;
+    ASSERT_TRUE(make("b", "slow") && make("b", "plain"));
+    ASSERT_EQ(record(), 0);
+    EXPECT_EQ(report(), 0) << text;
     ASSERT_TRUE(configure("b", {"-DGHOST=ON"}) && make());
     EXPECT_EQ(record(), 2) << "nothing says where that program comes from";
 }
@@ -1111,7 +1100,7 @@ target_link_libraries(app product)
     write("t.cpp", main + "TEST_CASE(\"plain, with a comma\") {}\nTEST_CASE(\"later\" * doctest::description(\"a, b\") * doctest::skip()) {}\nSCENARIO(\"story\") {}\n"
                           "TEST_CASE_TEMPLATE(\"typed\", T, int, char) {}\nTEST_SUITE(\"s\") {\nTEST_CASE(\"in a suite\" * doctest::timeout(9)) {}\n}\n"
                           "TEST_CASE_TEMPLATE_DEFINE(\"defined\", T, defined_id) {}\nTEST_CASE_TEMPLATE_INVOKE(defined_id, int);\n"
-                          "TEST_CASE_TEMPLATE_DEFINE(\"never\", T, never_id) {}\n#if 0\nTEST_CASE(\"guarded\") {}\n#endif\n");
+                          "TEST_CASE_TEMPLATE_DEFINE(\"never\", T, never_id) {}\nTEST_CASE(\"cut; here\") {}\n#if 0\nTEST_CASE(\"guarded\") {}\n#endif\n");
     write("lost.cpp", inc + "TEST_CASE(\"lost by the linker\") {}\nSCENARIO(\"lost story\") {}\nTEST_CASE_TEMPLATE(\"lost type\", T, int) {}\n");
     write("some.cpp", main + "TEST_CASE(\"quick\") {}\nTEST_CASE(\"quick but not started\") {}\nTEST_CASE(\"both\") {}\nTEST_CASE(\"slow\") {}\n");
     write("product.cpp", inc + "int product() { return 1; }\nTEST_CASE(\"inside the product\") {}\n");
@@ -1122,8 +1111,9 @@ target_link_libraries(app product)
     EXPECT_EQ(report(), 1);
     EXPECT_EQ(causes, (Causes{{"later", "switched-off"}, {"guarded", "compiled-out"}, {"lost by the linker", "not-linked"}, {"Scenario: lost story", "not-linked"},
                               {"lost type", "not-linked"}, {"quick but not started", "not-in-ctest"}, {"slow", "not-in-ctest"}, {"inside the product", "compiled-out"},
-                              {"never", "compiled-out"}})) << text;
+                              {"never", "compiled-out"}, {"cut; here", "not-in-ctest"}})) << text;
     EXPECT_EQ(seen, 7);
+    EXPECT_NE(text.find("CMake cut the name of that test at a semicolon"), text.npos) << text;
     EXPECT_FALSE(fs::exists(dir.path() / "b" / program("started"))) << "a program without test cases was run";
 }
 #endif
