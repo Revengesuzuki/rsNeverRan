@@ -8,7 +8,7 @@ $ rsneverran record --build build --job linux -o linux.json
 recorded 3 tests, 1 of them in this build
 
 $ rsneverran report --source . linux.json
-rsNeverRan 0.6.5, 1 recorded build: linux
+rsNeverRan 0.6.6, 1 recorded build: linux
 
        3  tests in the source
        1  in at least one recorded build
@@ -93,7 +93,7 @@ jobs:
       # install Ninja and your libraries, then:
       - run: cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=${{ matrix.compiler }}
       - run: cmake --build build
-      - uses: Revengesuzuki/rsNeverRan@v0.6.5
+      - uses: Revengesuzuki/rsNeverRan@v0.6.6
         with:
           command: record
           job: ${{ matrix.compiler }}
@@ -110,7 +110,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: records
-      - uses: Revengesuzuki/rsNeverRan@v0.6.5
+      - uses: Revengesuzuki/rsNeverRan@v0.6.6
         with:
           command: report
           records: records/*/rsneverran.json
@@ -138,11 +138,19 @@ A test that is only listed appears in the report, but the exit code stays 0. Exi
 
 If CI starts a binary without CTest, tell `record` with `--direct NAME`. When a custom target or a `POST_BUILD` command of the project starts it, the report names that step and the option to add. A program started through a script or a tool like Valgrind is not recognised.
 
-A passing CTest entry can run nothing. GoogleTest, doctest and Catch2 before version 3 call it a pass if a filter selects no test. `gtest_discover_tests()` and its relatives write such filters for some names:
+A passing CTest entry can run nothing. GoogleTest, doctest and Catch2 before version 3 call it a pass if a filter selects no test. GoogleTest also shows its help and calls that a pass if it does not understand an option, for example `--gtest_filter A.One` without the `=`. `gtest_discover_tests()` and its relatives write filters that select nothing for some names:
 
 - GoogleTest takes `:` and `-` in a name for parts of the filter. A typed test never runs that way if its own `GetName` calls the type `std::string` or `big-endian`.
 - doctest before 2.4.7 cannot select a test with a comma in its name. A semicolon is a problem with newer versions too, because CMake cuts the name there.
 - `catch_discover_tests()` of Catch2 before 2.9.2 registers `[` in a name as if it were a tag. Before 3.4 a semicolon or a backslash in a name leaves the test out. Before 3.8 an unpaired bracket, as in `random is in [0, 1)`, leaves out the test and all tests after it.
+
+`gtest_add_tests()` does not ask the program. It searches the source files for `TEST` and the like, and CTest gets no entry that starts these:
+
+- a test in a header or in a file that is not in its list, or one that a macro makes,
+- a test with a comment between its parentheses,
+- a `TEST_P` whose `INSTANTIATE_TEST_SUITE_P` has an empty first argument,
+- before CMake 3.30 a test whose parentheses span several lines or have a tab in them,
+- since CMake 3.30 the second test in one line, and one in the last line of a file without a line end.
 
 rsNeverRan works out which tests a filter selects, or asks the program, and reports the others. If a typed test runs for one type and not for another, it counts as started, and the report has a note with the filter that selects nothing.
 
@@ -163,7 +171,7 @@ A line that no longer matches anything is mentioned in the report.
 
 ### Reading the source
 
-- Macros are not expanded. A test created by your own macro is not seen.
+- Macros are not expanded. A test created by your own macro or with `RegisterTest()` is not counted. If CTest does not start it, and its program has ordinary tests too, the report has a note with its name.
 - Boost.Test cases that are registered by hand with `BOOST_TEST_CASE` are not seen.
 - Directories with names like `third_party` or `external`, Git submodules and directories that Git ignores are skipped. The report names them. `--include DIR` reads one anyway. Without a `git` program, ignored directories are read like the rest.
 - A test file that includes no test framework may rely on a precompiled header. If nothing compiles the file, rsNeverRan judges it by the precompiled header of the tests in its directory or the ones above. If those have none, its tests are counted as "Not checked".

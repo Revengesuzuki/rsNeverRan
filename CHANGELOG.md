@@ -1,5 +1,23 @@
 # Changes
 
+## 0.6.6 (27 December 2026)
+
+A new test gives `gtest_add_tests()` 22 tests written in different ways, lets CTest run everything, and compares what ran with the record. The tables of command lines have more entries too, because the code was changed on purpose again and many of the changes went unnoticed. They found tests that were called started and never run:
+
+- Two tests that begin in the same line were taken for one, by `record` and by `report`. If one of them ran, the other counted too. `gtest_add_tests()` leaves out the second one since CMake 3.30.
+- An option that GoogleTest does not know, a typing error like `--gtest_fitler=A.*`, or `--gtest_filter A.One` without the `=`, makes it show its help and run nothing, and CTest calls that a pass. The report has a note about it.
+- An empty filter, `--gtest_filter=`, selects no test. Neither does an empty `GTEST_FILTER`, except on Windows, where an empty variable does not exist.
+- `GTEST_TOTAL_SHARDS` and `GTEST_SHARD_INDEX` leave out the tests of the other shards.
+- `--gtest_repeat=0` and `--gtest_list_tests=1` run nothing.
+- `-f` and `--input-file` of Catch2 name a file with test specs, and only these tests run.
+
+And tests that were judged wrongly the other way round:
+
+- If the first CTest entry of a program sets `GTEST_TOTAL_SHARDS`, the tests of the other shards were not found in the program.
+- `GTEST_ALSO_RUN_DISABLED_TESTS=1` runs the tests with `DISABLED_`, and `--gtest_also_run_disabled_tests=0` does not.
+
+A test that a macro of the project or `RegisterTest()` makes is still not counted. But if CTest does not start it, and its program has ordinary tests too, the report now has a note with its name and place.
+
 ## 0.6.5 (27 December 2026)
 
 New tests give the discovery commands of CMake names with commas, semicolons, brackets, quotes and the like, let CTest run everything, and compare what ran with the record. They found tests that were called started and never run:

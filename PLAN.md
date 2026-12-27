@@ -52,11 +52,20 @@ Missed tests: 193 cases made on purpose in 15 projects of the second trial, none
 
 0.6.5 is out (27 December). What each version changed is in [CHANGELOG.md](CHANGELOG.md).
 
+0.6.6 is ready on the branch `add-tests` and not released. All 218 tests pass on Linux with GCC and Clang. On macOS and Windows it was not tested, because GitHub Actions was not available when it was finished. For Windows only two things were checked: the sources compile with MinGW, and CTest 4.0 under Wine starts all tests if `GTEST_FILTER` is set to nothing.
+
 The whole suite passes for 0.6.5: 213 tests on Linux with GCC and Clang and on macOS, 266 on Windows with Visual C++ and all four generators in one run of about 15 minutes (3 of them skipped, for file names outside ASCII with Ninja and NMake). To repeat that run, choose `windows` and enter `.` as the name.
 
-1. Try the Visual Studio generator on other people's projects on a Windows computer. Their names must not go into Actions, and there is no such computer to use yet.
-2. Bazel, Meson and Xcode are not planned.
-3. From 21 January only audit and bug fixes.
+1. Run CI for `add-tests` on all three systems (`all`, with `.` as the name). If it passes, correct the two paragraphs above, merge and release 0.6.6.
+2. Try the Visual Studio generator on other people's projects on a Windows computer. Their names must not go into Actions, and there is no such computer to use yet.
+3. Bazel, Meson and Xcode are not planned.
+4. From 21 January only audit and bug fixes.
+
+Tests added by gtest_add_tests(), 27 December. A test project has 22 tests written in different ways: over several lines, two in one line, with a comment or a tab between the parentheses, in a header, by a macro, `TEST_P`, `TYPED_TEST`, `TYPED_TEST_P`, `DISABLED_` and more. CTest starts everything that `gtest_add_tests()` registers, and the names that ran are compared with the record. With CMake 3.28 nothing was wrong. With CMake 4.5 the second test in a line does not run, and 0.6.5 called it started. The change in CMake came with 3.30. The README lists what `gtest_add_tests()` leaves out. Tests that a macro makes were not mentioned at all. They are still not counted, because the source reader does not see them, but there is a note now. In a program without any ordinary test there is none, because such a program is not started.
+
+The other errors in 0.6.6 came from more command lines in the tables of the tests that compare a filter with what the program does. Tried with GoogleTest 1.8.1, 1.10, 1.12, 1.14 and 1.17, Catch2 3.4 and 3.12, doctest 2.4.11 and 2.4.12, CMake 3.28 and 4.5. With GoogleTest 1.8.1 only the table of filters was tried, because the other test projects use a macro that it does not have. Nine open-source projects with 5,146 tests get the same report from 0.6.5 and 0.6.6, apart from one new note.
+
+Changing the code on purpose again, 27 December, only the parts of `record.cpp` for filters and names: 754 small changes, 4 of them did not compile. The tests written until then noticed 530 of 739, those written since 638 of 750. The 112 that are left were not sorted one by one. Many of them only ask the program once more than needed. No test has a program with two test frameworks in it, or one with a disabled test that does not answer when it is asked about a filter.
 
 Eleventh trial, planned on 27 December, for names that the discovery commands of CMake cannot pass on. These rules were uploaded before the first project was built.
 
