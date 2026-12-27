@@ -68,7 +68,7 @@ jobs:
   windows:
     if: inputs.system == 'windows' || inputs.system == 'visual-studio' || inputs.system == 'all'
     runs-on: windows-2025
-    timeout-minutes: 25
+    timeout-minutes: 35
     env:
       CMAKE_PREFIX_PATH: ${{ github.workspace }}/../deps
       RECORDED: ${{ (inputs.system == 'windows' || inputs.only) && 'build' || 'build-vs' }}  # the second one with Visual Studio's generator
