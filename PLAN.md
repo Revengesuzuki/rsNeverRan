@@ -58,6 +58,17 @@ The whole suite passes for 0.6.4: 209 tests on Linux with GCC and Clang and on m
 2. Bazel, Meson and Xcode are not planned.
 3. From 21 January only audit and bug fixes.
 
+Eleventh trial, planned on 27 December, for names that the discovery commands of CMake cannot pass on. These rules were uploaded before the first project was built.
+
+- Questions: does 0.6.4 find the tests with a comma in the name that doctest before 2.4.7 never starts, now in projects of other people? What does it say about names with a semicolon or a square bracket in projects with `catch_discover_tests()`, and about names of types with `:` or `-` with `gtest_discover_tests()`? Does it report a test there that does run?
+- Known before the start: tests written today compare every CTest entry of a program with what it runs. 0.6.4 calls a test started if Catch2 before 2.11 registers a name with an unescaped bracket, and it does not say that a type with `::` in its name is left out as long as another type of the same suite runs. The first pass is made with these errors in.
+- Source: code searches on GitHub, up to 100 results each. Projects that call `doctest_discover_tests` (45 searches, 1,077 projects), of these the ones with a doctest from 2.3.0 to 2.4.6 in a `doctest.h` or in the CMake or Conan file that fetches it, of these the ones with a test name with a comma: 11. Projects with a Catch2 test name with a semicolon or a bracket (6 searches) that call `catch_discover_tests`: 48. Projects with a `GetName` for typed tests that gives back a text with `::` or `-`, or asks the compiler for the name of the type (6 searches), and that call `gtest_discover_tests`: 1.
+- The projects are chosen for their names. So this trial says nothing about how often such tests are lost.
+- Taken: all 60, in the order of the SHA-256 of `rsNeverRan-11:owner/name`, if they have a `CMakeLists.txt` in the top directory and at most 100 MB with submodules.
+- Build: Linux on x86-64, GCC 13, CMake 3.28, Ninja, `-O0`, `BUILD_TESTING=ON` and every option of the project with TEST in its name. A project that does not configure is tried once more with CMake 4.5 and `CMAKE_POLICY_VERSION_MINIMUM=3.5`. Nothing else is adjusted. Limits: 5 minutes to configure, 8 minutes to build.
+- Check: every CTest entry of each recorded project is started with `ctest -V` and compared with the report. Every other report is checked by hand as before. `report` runs a second time with the corrected version on a new record of the same build.
+- End: the end of the list or 3 hours.
+
 Tenth trial, planned on 27 December, for doctest. These rules were uploaded before the first project was built.
 
 - Questions: does 0.6.3 find the tests with a comma in the name that doctest before 2.4.7 never starts, and does it report anything there that does run? How many false alarms are there in projects with doctest at all? The fourth trial asked the second question with 22 such projects. Their names were not kept, so it is repeated with new ones.
