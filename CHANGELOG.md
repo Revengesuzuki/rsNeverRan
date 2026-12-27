@@ -1,5 +1,21 @@
 # Changes
 
+## 0.6.5 (27 December 2026)
+
+New tests give the discovery commands of CMake names with commas, semicolons, brackets, quotes and the like, let CTest run everything, and compare what ran with the record. They found tests that were called started and never run:
+
+- `catch_discover_tests()` of Catch2 before 2.9.2 registers a name with a `[` as it is, and Catch2 reads that as a tag. Before 2.4.2 the same happened to a comma. Version 2.9.2 writes a backslash in front of both, but does not understand it. CTest reports a pass for all of these.
+- A name in a Catch2 command that is in quotes, or that has a single backslash, does not select the test of that name.
+- doctest does not find a test with a backslash in front of a comma in its name.
+
+The note about a filter that selects no test was written only for doctest. Now GoogleTest and Catch2 have it too, with up to five of the filters. It is the only sign of a typed test that runs for one type and not for another, for example because GoogleTest reads the `::` in `Suite/std::string.Test` as a part of the filter.
+
+The note also says when CMake took several names for one. That happens with an unpaired bracket, as in `random is in [0, 1)`, with Catch2 before 3.8 and with doctest.
+
+If CTest cannot read its own files, the message says what CMake found wrong there instead of "bad JSON".
+
+A program is asked for up to a minute what its filters mean, not up to 50 times.
+
 ## 0.6.4 (27 December 2026)
 
 A build was refused as unfinished if CTest has an entry for a program that is not part of `all`, for example a target with `EXCLUDE_FROM_ALL` and `gtest_discover_tests()`. It is recorded now, and the tests of that program are reported with "Target exists but was never built". An entry for a program that no target makes is still a reason to refuse.

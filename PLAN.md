@@ -50,9 +50,9 @@ Missed tests: 193 cases made on purpose in 15 projects of the second trial, none
 
 ## State and next steps
 
-0.6.4 is out (27 December). What each version changed is in [CHANGELOG.md](CHANGELOG.md).
+0.6.5 is out (27 December). What each version changed is in [CHANGELOG.md](CHANGELOG.md).
 
-The whole suite passes for 0.6.4: 209 tests on Linux with GCC and Clang and on macOS, 258 on Windows with Visual C++ and all four generators in one run of about 15 minutes (3 of them skipped, for file names outside ASCII with Ninja and NMake). To repeat that run, choose `windows` and enter `.` as the name.
+The whole suite passes for 0.6.5: 213 tests on Linux with GCC and Clang and on macOS, 266 on Windows with Visual C++ and all four generators in one run of about 15 minutes (3 of them skipped, for file names outside ASCII with Ninja and NMake). To repeat that run, choose `windows` and enter `.` as the name.
 
 1. Try the Visual Studio generator on other people's projects on a Windows computer. Their names must not go into Actions, and there is no such computer to use yet.
 2. Bazel, Meson and Xcode are not planned.
@@ -68,6 +68,17 @@ Eleventh trial, planned on 27 December, for names that the discovery commands of
 - Build: Linux on x86-64, GCC 13, CMake 3.28, Ninja, `-O0`, `BUILD_TESTING=ON` and every option of the project with TEST in its name. A project that does not configure is tried once more with CMake 4.5 and `CMAKE_POLICY_VERSION_MINIMUM=3.5`. Nothing else is adjusted. Limits: 5 minutes to configure, 8 minutes to build.
 - Check: every CTest entry of each recorded project is started with `ctest -V` and compared with the report. Every other report is checked by hand as before. `report` runs a second time with the corrected version on a new record of the same build.
 - End: the end of the list or 3 hours.
+
+Result, 27 December. Of the 60 projects 27 did not configure, 3 did not compile or link, 3 were too slow, 8 had no `CMakeLists.txt` in the top directory, 4 were too large and 15 were recorded. 3 of the 15 have no tests that CTest starts. Two things were changed after the start: options of a GoogleTest copy inside a project no longer count as options of the project (one project was built again for that), and a project with an old doctest or Catch2 is built once more without signal handlers. doctest before 2.4.7 does not compile with the glibc of Ubuntu 24.04 otherwise, because `SIGSTKSZ` is no constant there. That is why the tenth trial met so few of them.
+
+First pass with 0.6.4: 5,068 tests, 4,785 in the build, 122 reported in 2 projects, all real. 4 have a tag that the project leaves out on purpose. The other 118 are in one CTest entry. A name with a half-open interval has an unpaired bracket, and Catch2 3.4 from Ubuntu, which this build picked up instead of the version the project asks for, gives CTest all the names after it as one. Catch2 fails then, so CTest shows it too. `ctest -V` was run for the 12 projects with CTest. In 11 of them every other entry of a test program runs one test, as recorded, apart from 24 that did not end within 30 seconds. The twelfth took too long. 0.6.5 changes no result, only the notes.
+
+So few projects of the first and third question were left that six were built by hand, with other options or without a broken target. These are not in the numbers above:
+
+- The first question has an answer. A project with doctest 2.4.5 has 14 tests, 4 with a comma in the name. CTest says that 14 of 14 passed, and 4 of its entries run nothing. 0.6.4 reports these 4 and no other.
+- The third as well. In a project with typed tests one of the types has a `-` in its name. CTest says that all 81 passed, and the 6 entries of this type run nothing, with every other type of the suite they do run. 0.6.4 says nothing about it, 0.6.5 has a note that counts exactly these 6.
+- In a third project `doctest_discover_tests()` took several names for one because of a half-open interval in the first and wrote a file that CTest cannot read. 0.6.4 calls that "bad JSON", 0.6.5 repeats the message of CMake.
+- One has no commas in the part that was built, one does not let CTest start its tests, and one does not configure by hand either.
 
 Tenth trial, planned on 27 December, for doctest. These rules were uploaded before the first project was built.
 
