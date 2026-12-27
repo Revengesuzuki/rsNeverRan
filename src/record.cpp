@@ -497,7 +497,7 @@ private:
                 for (auto& t : b.tests) mark(t, c->disabled, alsoOff);
                 continue;
             }
-            const bool shard = startsWith(spec[0], "--shard-");
+            const bool shard = std::any_of(spec.begin(), spec.end(), [](const std::string& a) { return startsWith(a, "--shard-"); });
             bool found = false;
             if (!shard) for (const auto& a : spec)
                 if (auto it = byName.find(noBackslash(a)); it != byName.end()) {
@@ -769,17 +769,25 @@ private:
                                                       "-D", "--min-duration", "-f", "--input-file", "-c", "--section", "-v", "--verbosity", "--order", "--rng-seed",
                                                       "--colour-mode", "--use-colour", "--wait-for-keypress", "--shard-count", "--shard-index", "--benchmark-samples",
                                                       "--benchmark-resamples", "--benchmark-confidence-interval", "--benchmark-warmup-time"};
-        std::vector<std::string> spec, shard;  // the list has only the tests of its shard
+        // The list has only the tests of its shard. Without a fixed order that is a matter of chance since version 3.9.
+        std::vector<std::string> spec, shard;
+        bool sharded = false, fixed = false;
         bool namesAsTags = false;  // adds the tag [#file] to each test, which the spec may ask for
         for (std::size_t i = 0; i < args.size(); ++i) {
             const bool value = takesValue.count(args[i]) && i + 1 < args.size();
-            if (startsWith(args[i], "--shard-")) shard.insert(shard.end(), args.begin() + static_cast<std::ptrdiff_t>(i), args.begin() + static_cast<std::ptrdiff_t>(i + 1 + value));
+            const std::string key = args[i].substr(0, args[i].find('=')), given = value ? args[i + 1] : args[i].substr(std::min(args[i].size(), key.size() + 1));
+            sharded |= startsWith(key, "--shard-");
+            fixed |= (key == "--order" && !startsWith(given, "rand")) || (key == "--rng-seed" && !given.empty() && std::isdigit(static_cast<unsigned char>(given[0])));
+            if (startsWith(key, "--shard-") || key == "--order" || key == "--rng-seed") {
+                shard.push_back(args[i]);
+                if (value) shard.push_back(given);
+            }
             if (value) ++i;
             else if (args[i] == "-#" || args[i] == "--filenames-as-tags") namesAsTags = true;
             else if (!args[i].empty() && args[i][0] != '-') spec.push_back(args[i]);
         }
         if (namesAsTags && !spec.empty()) spec.insert(spec.begin(), "-#");
-        spec.insert(spec.begin(), shard.begin(), shard.end());
+        if (sharded && fixed) spec.insert(spec.begin(), shard.begin(), shard.end());
         return spec;
     }
 
