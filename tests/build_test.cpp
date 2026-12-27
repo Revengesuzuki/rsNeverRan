@@ -7,6 +7,8 @@
 #include <chrono>
 #include <cstdlib>
 #include <iostream>
+#include <map>
+#include <set>
 #include <thread>
 
 #include "buildsystem.h"
@@ -68,6 +70,33 @@ protected:
         for (const auto& e : j["not_seen"].items()) causes[e["name"].string()] = e["cause"].string();
         seen = j["seen"].integer();
         return r.code;
+    }
+
+    using Names = std::set<std::string>;
+    std::string built(const std::string& name) const {
+#ifdef _WIN32
+        return fs::canonical(dir.path() / "b" / (program(name) + ".exe")).generic_string();
+#else
+        return fs::canonical(dir.path() / "b" / program(name)).generic_string();
+#endif
+    }
+    // What a program that prints "RAN name" in every test starts with these arguments, and what
+    // the record says about a CTest entry with them.
+    Names ran(const std::string& name, std::vector<std::string> args, const Environment& env = {}) const {
+        args.insert(args.begin(), built(name));
+        Names v;
+        for (const auto& l : splitLines(run(args, dir.path(), std::chrono::seconds(60), env).out)) if (startsWith(l, "RAN ")) v.insert(trim(l.substr(4)));
+        return v;
+    }
+    Names recorded(const std::string& name, const std::vector<std::string>& args, const std::string& properties = "", const std::vector<std::string>& options = {}) {
+        std::string text = "add_test(x \"" + built(name) + "\"";
+        for (const auto& a : args) text += " [==[" + a + "]==]";
+        dir.write("b/CTestTestfile.cmake", text + ")\n" + (properties.empty() ? "" : "set_tests_properties(x PROPERTIES " + properties + ")\n"));
+        Names v;
+        if (record("b", options) != 0) return {"not recorded"};
+        const Json j = Json::parse(readFile(dir.path() / "b.json"));
+        for (const auto& t : j["tests"].items()) if (t["state"].string() == "runs") v.insert(t["name"].string());
+        return v;
     }
 
     TempDir dir;
@@ -813,6 +842,12 @@ add_test(NAME text COMMAND text)
 add_executable(xml x.cpp)
 target_compile_definitions(xml PRIVATE XML)
 add_test(NAME xml COMMAND xml)
+add_executable(commas commas.cpp)
+add_test(NAME one COMMAND commas --test-case=one)
+add_test(NAME two COMMAND commas "--test-case=one\\, two")
+foreach(i RANGE 60)  # more than there are questions to a program
+  add_test(NAME three${i} COMMAND commas "--test-case=one\\, three")
+endforeach()
 )");
     write("doctest.h", R"(#include <cstdio>
 #include <cstring>
@@ -825,9 +860,16 @@ struct Case { Case(const char* n) { names().push_back(n); } };
 #define SCENARIO(n) TEST_CASE("  Scenario: " n)
 #define TEST_CASE_TEMPLATE(n, T, ...) static Case JOIN(c, __LINE__)(n "<int>"); template <class T> void JOIN(f, __LINE__)()
 #ifdef DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#include <string>
 int main(int n, char** arg) {
     bool list = false;
-    for (int i = 1; i < n; ++i) list |= !std::strcmp(arg[i], "--dt-list-test-cases");
+    for (int i = 1; i < n; ++i) {
+        list |= !std::strcmp(arg[i], "--dt-list-test-cases");
+        if (std::strncmp(arg[i], "--test-case=", 12)) continue;
+        std::vector<const char*> chosen;  // every comma separates two filters
+        for (auto c : names()) if (("," + std::string(arg[i] + 12) + ",").find("," + std::string(c) + ",") != std::string::npos) chosen.push_back(c);
+        names() = chosen;
+    }
     if (!list) return 1;
 #ifdef XML
     std::puts("<?xml version=\"1.0\"?>\n<doctest binary=\"x\">");
@@ -845,15 +887,136 @@ int main(int n, char** arg) {
     write("t.cpp", main + "TEST_CASE(\"plain\") {}\nSCENARIO(\"story\") {}\nTEST_CASE_TEMPLATE(\"typed\", T, int) {}\n");
     write("x.cpp", main + "TEST_CASE(\"plain x\") {}\nSCENARIO(\"story x\") {}\nTEST_CASE_TEMPLATE(\"typed\", T, int) {}\n");
     write("lost.cpp", "#include \"doctest.h\"\nTEST_CASE(\"lost\") {}\nSCENARIO(\"lost story\") {}\n");
+    // CMake's part of doctest writes a comma in a name as \, since 2.3.3, and doctest reads that since 2.4.7.
+    write("commas.cpp", main + "TEST_CASE(\"one\") {}\nTEST_CASE(\"one, two\") {}\nTEST_CASE(\"one, three\") {}\n");
     ASSERT_TRUE(configure());
     ASSERT_TRUE(make());
     ASSERT_EQ(record(), 0);
     EXPECT_EQ(report(), 1);
-    EXPECT_EQ(causes, (Causes{{"lost", "not-linked"}, {"Scenario: lost story", "not-linked"}})) << text;
-    EXPECT_EQ(seen, 6);
+    EXPECT_EQ(causes, (Causes{{"lost", "not-linked"}, {"Scenario: lost story", "not-linked"}, {"one, two", "not-in-ctest"}, {"one, three", "not-in-ctest"}})) << text;
+    EXPECT_EQ(seen, 7);
+    EXPECT_NE(text.find("--test-case=one\\, two, which selects no test"), text.npos) << text;
+    EXPECT_NE(text.find("Before version 2.4.7"), text.npos) << text;
 }
 
+class OneGenerator : public Project {};  // for tests that say nothing about the build
+#ifdef RSNR_VISUAL_STUDIO
+INSTANTIATE_TEST_SUITE_P(With, OneGenerator, ::testing::Values("Ninja", RSNR_VISUAL_STUDIO));
+#else
+INSTANTIATE_TEST_SUITE_P(With, OneGenerator, ::testing::Values("Ninja"));
+#endif
+
+// A list that ends too early must not look like a program without the rest of the tests.
+TEST_P(OneGenerator, ListsThatAreNoListsAreNamed) {
+    cmakeLists(R"(include_directories(.)
+foreach(n doctest boost catch)
+  add_library(${n}_lib STATIC ${n}_lib.cpp)
+  add_executable(${n} ${n}.cpp)
+  target_link_libraries(${n} ${n}_lib)
+  add_test(NAME ${n} COMMAND ${n})
+endforeach()
+)");
+    const std::string answer = R"(#include <cstdio>
+#include <cstdlib>
+#include <string>
+#include <thread>
+#include <chrono>
+int answer(std::string all) {
+    const char* set = std::getenv("ANSWER");
+    const std::string how = set ? set : "";
+    if (how == "hang") std::this_thread::sleep_for(std::chrono::seconds(60));
+    if (how == "nothing") return 0;
+    if (how == "noise") all = "hello\n";
+    if (how == "cut" || how == "crash") all = all.substr(0, all.find("SECOND"));
+    std::fputs(all.c_str(), stdout);
+    return how == "crash" ? 3 : 0;
+}
+int in_lib();
+)";
+    write("doctest.h", "#define TEST_CASE(n) static const char* name() { return n; } const char* kept = name(); static void f()\n");
+    write("boost/test/unit_test.hpp", "#define BOOST_AUTO_TEST_CASE(n) struct n { void test_method(); }; void n::test_method()\n");
+    write("catch2/catch_test_macros.hpp", "#define TEST_CASE(n) static const char* name() { return n; } const char* kept_too = name(); static void f()\n");
+    const std::string doctest = "#include \"doctest.h\"\n", boost = "#include <boost/test/unit_test.hpp>\n", catch2 = "#include <catch2/catch_test_macros.hpp>\n";
+    write("doctest_lib.cpp", doctest + "namespace lib {\nTEST_CASE(\"doctest two\") {}\n}\nint in_lib() { return 0; }\n");
+    write("boost_lib.cpp", boost + "BOOST_AUTO_TEST_CASE(boost_two) {}\nint in_lib() { return 0; }\n");
+    write("catch_lib.cpp", catch2 + "namespace lib {\nTEST_CASE(\"catch two\") {}\n}\nint in_lib() { return 0; }\n");
+    write("doctest.cpp", doctest + "TEST_CASE(\"doctest one\") {}\n" + answer + "int main() { return in_lib() + answer(\"<doctest binary=\\\"list-test-cases\\\">\\n"
+                         "<TestCase name=\\\"doctest one\\\" filename=\\\"doctest.cpp\\\" line=\\\"2\\\"/>\\n<!--SECOND-->\\n"
+                         "<TestCase name=\\\"doctest two\\\" filename=\\\"doctest_lib.cpp\\\" line=\\\"3\\\"/>\\n</doctest>\\n\"); }\n");
+    write("boost.cpp", boost + "BOOST_AUTO_TEST_CASE(boost_one) {}\n" + answer + "int main() { return in_lib() + answer(\"digraph G {rankdir=LR;\\n"
+                       "tu1[color=green,label=\\\"m\\\"];\\n{\\ntu65536[shape=x,color=green,label=\\\"boost_one|boost.cpp(2)\\\"];\\ntu1 -> tu65536;\\n\"\n"
+                       "\"tu65537[SECOND,color=green,label=\\\"boost_two|boost_lib.cpp(2)\\\"];\\ntu1 -> tu65537;\\n}\\n}\\n\"); }\n");
+    write("catch.cpp", catch2 + "TEST_CASE(\"catch one\") {}\n" + answer + "int main() { return in_lib() + answer(\"<MatchingTests>\\n"
+                       "<TestCase><Name>catch one</Name><File>catch.cpp</File><Line>2</Line></TestCase>\\n<!--SECOND-->\\n"
+                       "<TestCase><Name>catch two</Name><File>catch_lib.cpp</File><Line>3</Line></TestCase>\\n</MatchingTests>\\n\"); }\n");
+    ASSERT_TRUE(configure() && make());
+    for (const std::string f : {"doctest", "boost", "catch"}) {
+        const std::string one = f + (f == "boost" ? "_one" : " one"), two = f + (f == "boost" ? "_two" : " two");
+        EXPECT_EQ(recorded(f, {}), (Names{one, two}));
+        for (const std::string how : {"nothing", "noise", "cut", "crash", "hang"}) {
+            EXPECT_EQ(recorded(f, {}, "ENVIRONMENT ANSWER=" + how, {"--timeout", how == "hang" ? "2" : "30"}), Names{}) << how;
+            report();  // the other two are not started now
+            EXPECT_EQ(causes[one], "unclear") << how << "\n" << text;
+            EXPECT_EQ(causes[two], "unclear") << how << "\n" << text;
+        }
+    }
+}
+
+TEST_P(OneGenerator, GoogleTestFiltersMeanWhatItDoesWithThem) {
+    cmakeLists("add_executable(t t.cpp)\ntarget_link_libraries(t GTest::gtest_main)\nadd_test(NAME t COMMAND t)\n");
+    write("t.cpp", gtest("#include <cstdio>\nTEST(A, One) { std::puts(\"RAN A.One\"); }\nTEST(A, Two) { std::puts(\"RAN A.Two\"); }\nTEST(B, One) { std::puts(\"RAN B.One\"); }\n"
+                         "TEST(B, DISABLED_Off) { std::puts(\"RAN B.DISABLED_Off\"); }\n"));
+    ASSERT_TRUE(configure() && make());
+    for (const auto& args : std::vector<std::vector<std::string>>{
+             {}, {"--gtest_filter=A.One"}, {"--gtest_filter=*.One-B.*"}, {"--gtest_filter=A.*:B.One"}, {"--gtest_filter=-A.?wo"}, {"--gtest_filter=A.One", "--gtest_filter=A.Two"},
+             {"--gtest_also_run_disabled_tests"}, {"--gtest_filter=B.*", "--gtest_also_run_disabled_tests"}, {"--gtest_filter=B.DISABLED_Off"},
+             {"--gtest_list_tests"}, {"--gtest_list_tests", "--gtest_filter=A.*"}, {"--help"}})
+        EXPECT_EQ(recorded("t", args), ran("t", args)) << ::testing::PrintToString(args);
+    EXPECT_EQ(recorded("t", {}, "ENVIRONMENT GTEST_FILTER=A.One"), ran("t", {}, {{"GTEST_FILTER", "A.One"}}));
+    EXPECT_EQ(report(), 1);
+    EXPECT_EQ(causes, (Causes{{"A.Two", "not-in-ctest"}, {"B.One", "not-in-ctest"}, {"B.DISABLED_Off", "switched-off"}})) << text;
+    EXPECT_EQ(recorded("t", {}, "DISABLED TRUE"), Names{});
+}
+
+#ifdef RSNR_HAVE_CATCH2
+TEST_P(OneGenerator, Catch2SpecsMeanWhatItDoesWithThem) {
+    cmakeLists("add_executable(t t.cpp)\ntarget_link_libraries(t Catch2::Catch2WithMain)\nadd_test(NAME t COMMAND t)\n", "Catch2 3 REQUIRED");
+    write("t.cpp", "#include <catch2/catch_test_macros.hpp>\n#include <cstdio>\nTEST_CASE(\"a one\", \"[x]\") { std::puts(\"RAN a one\"); }\nTEST_CASE(\"a two\", \"[y]\") { std::puts(\"RAN a two\"); }\n"
+                   "TEST_CASE(\"b, c\", \"[x]\") { std::puts(\"RAN b, c\"); }\nTEST_CASE(\"hidden\", \"[.][x]\") { std::puts(\"RAN hidden\"); }\n");
+    ASSERT_TRUE(configure() && make());
+    for (const auto& args : std::vector<std::vector<std::string>>{
+             {}, {"a one"}, {"a*"}, {"[x]"}, {"~[x]"}, {"[x],[y]"}, {"b\\, c"}, {"hidden"}, {"[.]"}, {"a one", "--durations", "yes"}, {"-r", "compact", "a two"}, {"-s", "[y]"}, {"-c", "a one"},
+             {"--order", "decl", "--shard-count", "2", "--shard-index", "0"}, {"--order=lex", "--shard-count", "2", "--shard-index", "1", "[x]"}, {"--shard-count=2", "--order=decl", "a one"},
+             {"--shard-count", "2", "--shard-index", "1", "a one", "--order", "decl"}, {"--order", "rand", "--rng-seed", "7", "--shard-count", "2"},
+             {"--list-tests"}, {"--list-tags", "[x]"}, {"--help"}, {"-h"}, {"-?"}, {"no such test"}})
+        EXPECT_EQ(recorded("t", args), ran("t", args)) << ::testing::PrintToString(args);
+    EXPECT_EQ(recorded("t", {"--shard-count", "2"}).size(), 3u) << "which half is a matter of chance";
+}
+#endif
+
 #ifdef RSNR_HAVE_DOCTEST
+TEST_P(OneGenerator, DoctestFiltersMeanWhatItDoesWithThem) {
+    cmakeLists("add_executable(t t.cpp)\ntarget_link_libraries(t doctest::doctest)\nadd_test(NAME t COMMAND t)\n", "doctest REQUIRED");
+    write("t.cpp", "#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN\n#include <doctest/doctest.h>\n#include <cstdio>\nTEST_CASE(\"a one\") { std::puts(\"RAN a one\"); }\n"
+                   "TEST_CASE(\"a two\") { std::puts(\"RAN a two\"); }\nTEST_CASE(\"b, c\") { std::puts(\"RAN b, c\"); }\nTEST_CASE(\"off\" * doctest::skip()) { std::puts(\"RAN off\"); }\n"
+                   "SCENARIO(\"story\") { std::puts(\"RAN Scenario: story\"); }\nTEST_SUITE(\"s\") {\nTEST_CASE(\"in s\") { std::puts(\"RAN in s\"); }\n}\n");
+    ASSERT_TRUE(configure() && make());
+    for (const auto& args : std::vector<std::vector<std::string>>{
+             {}, {"-tc=a one"}, {"--test-case=A ONE"}, {"--dt-test-case=a one", "--success"}, {"-dt-tc=a one"}, {"--test-case=a*"}, {"-tc=a ?ne"}, {"-tc=a one,a two"}, {"-tc=a one,off"},
+             {"-tc=b\\, c"}, {"-tc=b, c"}, {"-tc=  Scenario: story"}, {"-tc=Scenario: story"}, {"-tc=off"}, {"-tc=off", "-ns"}, {"-ns"}, {"-ns=false"}, {"-tc="}, {"-tc"}, {"tc=a one"}, {"a one"},
+             {"-tce=a*"}, {"-tc=a*", "-tce=*two"}, {"-tc=a one", "-tc=a two"}, {"-ts=s"}, {"-tse=s"}, {"-sf=*none*"}, {"-tc=A ONE", "-cs"}, {"-tc=no such test"},
+             {"-f=2"}, {"--first=2", "--last=3"}, {"-l=1"}, {"-f=3", "-l=2"}, {"-l=0"}, {"-tc=a*", "-f=2"}, {"-ob=name", "-l=2"}, {"-f=9"},
+             {"-c"}, {"--count"}, {"-nr"}, {"--no-run=true"}, {"-nr=false"}, {"-v"}, {"--dt-version"}, {"-h"}, {"--help"}, {"-?"}, {"-ltc"}, {"--dt-list-test-suites"}, {"-lr"}, {"-e"}, {"-s", "-d"}})
+        EXPECT_EQ(recorded("t", args), ran("t", args)) << ::testing::PrintToString(args);
+    recorded("t", {"-tc=no such test"});
+    EXPECT_EQ(report(), 1);
+    EXPECT_NE(text.find("-tc=no such test, which selects no test"), text.npos) << text;
+    EXPECT_EQ(recorded("t", {"-tc=a one"}, "DISABLED TRUE"), Names{});
+    EXPECT_EQ(report(), 1);
+    EXPECT_EQ(causes["a one"], "switched-off");
+    EXPECT_EQ(causes["a two"], "not-in-ctest");
+}
+
 TEST_P(Project, Doctest) {
     cmakeLists(R"(
 include(doctest)
@@ -1006,12 +1169,57 @@ add_test(NAME t COMMAND t)
 #endif
 
 #ifdef RSNR_HAVE_BOOST
-class OneGenerator : public Project {};  // it takes long to compile
-#ifdef RSNR_VISUAL_STUDIO
-INSTANTIATE_TEST_SUITE_P(With, OneGenerator, ::testing::Values("Ninja", RSNR_VISUAL_STUDIO));
-#else
-INSTANTIATE_TEST_SUITE_P(With, OneGenerator, ::testing::Values("Ninja"));
-#endif
+TEST_P(OneGenerator, BoostFiltersMeanWhatItDoesWithThem) {
+    cmakeLists("add_executable(t t.cpp)\ntarget_link_libraries(t Boost::headers)\nadd_test(NAME t COMMAND t)\n", "Boost REQUIRED");
+    write("t.cpp", R"(#define BOOST_TEST_MODULE t
+#include <boost/test/included/unit_test.hpp>
+#include <cstdio>
+namespace ut = boost::unit_test;
+#define RAN(n) std::puts("RAN " n)
+BOOST_AUTO_TEST_CASE(top) { RAN("top"); }
+BOOST_AUTO_TEST_CASE(top2) { RAN("top2"); }
+BOOST_AUTO_TEST_CASE(off, *ut::disabled()) { RAN("off"); }
+BOOST_AUTO_TEST_SUITE(s)
+BOOST_AUTO_TEST_CASE(one) { RAN("s/one"); }
+BOOST_AUTO_TEST_CASE(two) { RAN("s/two"); }
+BOOST_AUTO_TEST_CASE(off, *ut::disabled()) { RAN("s/off"); }
+BOOST_AUTO_TEST_SUITE(in)
+BOOST_AUTO_TEST_CASE(one) { RAN("s/in/one"); }
+BOOST_AUTO_TEST_SUITE_END()
+BOOST_AUTO_TEST_SUITE_END()
+BOOST_AUTO_TEST_SUITE(d, *ut::disabled())
+BOOST_AUTO_TEST_CASE(one) { RAN("d/one"); }
+BOOST_AUTO_TEST_SUITE_END()
+BOOST_AUTO_TEST_SUITE(after, *ut::depends_on("top"))
+BOOST_AUTO_TEST_CASE(one) { RAN("after/one"); }
+BOOST_AUTO_TEST_SUITE_END()
+BOOST_AUTO_TEST_SUITE(never, *ut::depends_on("off"))
+BOOST_AUTO_TEST_CASE(one) { RAN("never/one"); }
+BOOST_AUTO_TEST_SUITE_END()
+BOOST_AUTO_TEST_CASE(waits, *ut::depends_on("off")) { RAN("waits"); }
+BOOST_AUTO_TEST_CASE(waits_too, *ut::depends_on("waits")) { RAN("waits_too"); }
+BOOST_AUTO_TEST_CASE(last, *ut::depends_on("after")) { RAN("last"); }
+)");
+    ASSERT_TRUE(configure() && make());
+    for (const auto& args : std::vector<std::vector<std::string>>{
+             {}, {"-t", "top"}, {"--run_test=top"}, {"--run_t=top"}, {"--ru=s"}, {"-t", "s"}, {"-t", "s/one"}, {"-t", "/top"}, {"-t", "s//one"}, {"-t", "s/"}, {"-t", "s/in"}, {"-t", "in"},
+             {"-t", "s/one/x"}, {"-t", "top*"}, {"-t", "*op"}, {"-t", "*o*"}, {"-t", "t*p"}, {"-t", "*/one"}, {"-t", "s/*"}, {"-t", "top,top2"}, {"-t", "s/one,in"}, {"-t", "top,s/one"},
+             {"-t", "top:s/one"}, {"-t", "top:"}, {"-t", "top", "-t", "t*p"}, {"-t", "top", "--run_test=s"}, {"-t", "off"}, {"-t", "d"}, {"-t", "s/off"}, {"-t", "waits"}, {"-t", "waits_too"},
+             {"-t", "after"}, {"-t", "after/one"}, {"-t", "last"}, {"--", "-t", "top"}, {"-t", "top", "--", "s"}, {"--log_level=error", "-t", "top"},
+             {"--list_content"}, {"--list_content=DOT", "-t", "top"}, {"--list_labels"}, {"--help"}, {"--help=run_test"}, {"--version"}, {"-?"}, {"--build_info"}})
+        EXPECT_EQ(recorded("t", args), ran("t", args)) << ::testing::PrintToString(args);
+    const Environment env{{"BOOST_TEST_RUN_FILTERS", "top"}};
+    EXPECT_EQ(recorded("t", {}, "ENVIRONMENT BOOST_TEST_RUN_FILTERS=top"), ran("t", {}, env));
+    EXPECT_EQ(recorded("t", {"-t", "s/one"}, "ENVIRONMENT BOOST_TEST_RUN_FILTERS=top"), ran("t", {"-t", "s/one"}, env));
+    for (const std::string f : {"!top", "+top", "@none"}) {
+        EXPECT_EQ(recorded("t", {"-t", f}), recorded("t", {})) << f;
+        recorded("t", {"-t", f});
+        report();
+        EXPECT_NE(text.find("could not be resolved"), text.npos) << text;
+    }
+    EXPECT_EQ(recorded("t", {"-t", "top"}, "DISABLED TRUE"), Names{});
+}
+
 TEST_P(OneGenerator, BoostTest) {
     cmakeLists(R"(
 add_library(lib STATIC lost.cpp)

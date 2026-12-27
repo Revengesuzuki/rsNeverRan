@@ -1,5 +1,24 @@
 # Changes
 
+## 0.6.3 (27 December 2026)
+
+New tests compare what a record says about a CTest entry with what the program does when it is started that way, for 130 command lines of GoogleTest, Catch2, doctest and Boost.Test. They found tests that were called started and never run:
+
+- doctest before 2.4.7 cannot select a test with a comma in its name. Its own `doctest_discover_tests()` registers the test all the same, CTest reports a pass, and nothing runs.
+- A doctest filter `Scenario: x` without the two spaces in front of the name selects nothing either.
+- An entry with `--help`, `--version`, `--count`, `--no-run` or a list option starts no test.
+- A Boost.Test case that depends on a disabled one does not run, and neither does one named without its type, `typed` for `typed<int>`.
+- `--run=x` is short for `--run_test=x`. `BOOST_TEST_RUN_FILTERS` counts only without that option.
+- `--shard-count` of Catch2 with a fixed order leaves tests out.
+
+And tests that were reported although they run:
+
+- Boost.Test also runs what a chosen case depends on, and everything disabled in a chosen suite. `/x` and `a//x` are valid filters.
+- If the first CTest entry of a GoogleTest program sets `GTEST_FILTER`, the other tests of that program were not found.
+- A doctest, Catch2 or Boost.Test program that stops in the middle of its list is named now. The rest of its tests had been reported as left out by the linker.
+
+Filters of Boost.Test with commas and colons are resolved now.
+
 ## 0.6.2 (27 December 2026)
 
 Two false alarms from a trial with 100 new projects:
