@@ -195,6 +195,8 @@ TEST_F(Output, VerdictSaysWhatWasFound) {
     r.entries.pop_back();
     EXPECT_EQ(last(), "No failure; 1 test not in any recorded build for the reasons above.\n");
     r.entries.clear();
+    EXPECT_EQ(last(), "Every test is in a recorded build or in the allow file.\n");
+    r.allowed = 0;
     EXPECT_EQ(last(), "Every test is in a recorded build.\n");
     EXPECT_EQ(r.exitCode(), 0);
 }
