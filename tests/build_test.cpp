@@ -1078,6 +1078,41 @@ int in_lib();
     }
 }
 
+// Programs that answer like Catch2 2.9.2, which does not understand a backslash, and like doctest.
+TEST_P(OneGenerator, AFilterWithoutAnAnswerChangesNothingElse) {
+    cmakeLists("include_directories(.)\nforeach(n doctest catch)\n  add_library(${n}_lib STATIC ${n}_lost.cpp)\n  add_executable(${n} ${n}.cpp)\n  target_link_libraries(${n} ${n}_lib)\n"
+               "  add_test(NAME ${n} COMMAND ${n})\nendforeach()\n");
+    const std::string fake = "namespace doctest { struct skip {}; inline const char* operator*(const char* n, skip) { return n; } }\n"
+                             "#define TEST_CASE(n, ...) static const char* name() { return n; } static const char* kept = name(); const char** use = &kept; static void f()\n";
+    write("doctest.h", fake);
+    write("catch2/catch_test_macros.hpp", fake);
+    const std::string begin = "#include <cstdio>\n#include <cstdlib>\n#include <string>\nint main(int n, char** arg) {\n  std::string all;\n  for (int i = 1; i < n; ++i) all += arg[i];\n"
+                              "  const bool star = all.find('*') != all.npos;\n  if (star && std::getenv(\"SILENT\")) return 0;\n";
+    write("doctest_lost.cpp", "#include \"doctest.h\"\nTEST_CASE(\"doctest lost\") {}\n");
+    write("catch_lost.cpp", "#include <catch2/catch_test_macros.hpp>\nTEST_CASE(\"catch lost\") {}\n");
+    write("doctest.cpp", "#include \"doctest.h\"\nTEST_CASE(\"one\") {}\nnamespace a { TEST_CASE(\"doctest off\" * doctest::skip()) {} }\n" + begin +
+                         "  std::puts(\"<doctest binary=\\\"list-test-cases\\\">\\n<TestCase name=\\\"one\\\" filename=\\\"doctest.cpp\\\" line=\\\"2\\\"/>\");\n"
+                         "  if (all.find(\"no-skip\") != all.npos) std::puts(\"<TestCase name=\\\"doctest off\\\" filename=\\\"doctest.cpp\\\" line=\\\"3\\\"/>\");\n  std::puts(\"</doctest>\");\n}\n");
+    write("catch.cpp", "#include <catch2/catch_test_macros.hpp>\nTEST_CASE(\"one\") {}\nnamespace a { TEST_CASE(\"v one\") {} }\nnamespace b { TEST_CASE(\"catch off\", \"[.]\") {} }\n" + begin +
+                       "  auto test = [](const char* name, int line) { std::printf(\"<TestCase><Name>%s</Name><File>catch.cpp</File><Line>%d</Line></TestCase>\\n\", name, line); };\n"
+                       "  std::puts(\"<MatchingTests>\");\n  if (all.find(\"[.]\") != all.npos) test(\"catch off\", 4);\n  else if (all.find('\\\\') == all.npos) {\n    test(\"one\", 2);\n    if (!star) test(\"v one\", 3);\n  }\n"
+                       "  std::puts(\"</MatchingTests>\");\n}\n");
+    ASSERT_TRUE(configure() && make());
+    for (const std::string f : {"doctest", "catch"}) {
+        const Names on = f == "doctest" ? Names{"one"} : Names{"one", "v one"};
+        EXPECT_EQ(recorded(f, {}), on);
+        EXPECT_EQ(recorded(f, {f == "doctest" ? "-tc=o*" : "o*"}, "ENVIRONMENT SILENT=1"), on);
+        EXPECT_NE(said.find("could not be resolved; all its tests are counted as started"), said.npos) << said;
+        EXPECT_EQ(said.find("selects no test"), said.npos) << said;
+        EXPECT_EQ(report(), 1);
+        EXPECT_EQ(causes[f + " off"], "switched-off") << text;
+        EXPECT_EQ(causes[f + " lost"], "not-linked") << text;
+    }
+    // One answer to "o*" does not mean that it understands a backslash.
+    EXPECT_EQ(recordedAll("catch", {{"o*"}, {"v\\ one"}}), Names{"one"});
+    EXPECT_NE(said.find("CTest starts it with v\\ one, which selects no test"), said.npos) << said;
+}
+
 TEST_P(OneGenerator, GoogleTestFiltersMeanWhatItDoesWithThem) {
     cmakeLists("add_executable(t t.cpp)\ntarget_link_libraries(t GTest::gtest_main)\nadd_test(NAME t COMMAND t)\n");
     write("t.cpp", gtest("#include <cstdio>\nTEST(A, One) { std::puts(\"RAN A.One\"); }\nTEST(A, Two) { std::puts(\"RAN A.Two\"); }\nTEST(B, One) { std::puts(\"RAN B.One\"); }\n"
@@ -1089,11 +1124,12 @@ TEST_P(OneGenerator, GoogleTestFiltersMeanWhatItDoesWithThem) {
              {"--gtest_list_tests"}, {"--gtest_list_tests", "--gtest_filter=A.*"}, {"--help"}, {"--gtest_filter="}, {"--gtest_filter=No.Such"}, {"--gtest_filter=A.One", "--gtest_filter="}, {"--gtest_filter=:"}, {"--gtest_filter=A.One-"},
              {"--gtest_filter=A.*-A.One-A.Two"}, {"--gtest_filter=B.*", "--gtest_also_run_disabled_tests=1"}, {"--gtest_also_run_disabled_tests=0"}, {"--gtest_also_run_disabled_tests=false"}, {"--gtest_also_run_disabled_tests=no"},
              {"--gtest_list_tests=0"}, {"--gtest_list_tests=1"}, {"-h"}, {"-?"}, {"/?"}, {"--gtest_help"}, {"--gtest_brief=1"}, {"--gtest_shuffle"}, {"--no-such-option"}, {"A.One"},
-             {"--gtest_filter", "A.One"}, {"--gtest_fitler=A.One"}, {"-gtest_filter=A.One"}, {"--gtest_color=no"}, {"--gtest_color", "no"}, {"--gtest_print_time=0"}, {"--gtest_output"}, {"--gtest_repeat=0"}, {"--gtest_repeat=2"}})
+             {"--gtest_filter", "A.One"}, {"--gtest_fitler=A.One"}, {"-gtest_filter=A.One"}, {"--gtest_color=no"}, {"--gtest_color", "no"}, {"--gtest_print_time=0"}, {"--gtest_output"}, {"/gtest_filter=A.One"}, {"--gtest_filter=A.\\One"}, {"--gtest_repeat=0"}, {"--gtest_repeat=2"}})
         compare(args);
     for (const Environment& env : std::vector<Environment>{
              {{"GTEST_FILTER", "A.One"}}, {{"GTEST_ALSO_RUN_DISABLED_TESTS", "1"}}, {{"GTEST_ALSO_RUN_DISABLED_TESTS", "0"}}, {{"GTEST_TOTAL_SHARDS", "2"}, {"GTEST_SHARD_INDEX", "0"}},
-             {{"GTEST_TOTAL_SHARDS", "2"}, {"GTEST_SHARD_INDEX", "1"}}, {{"GTEST_TOTAL_SHARDS", "1"}, {"GTEST_SHARD_INDEX", "0"}}, {{"GTEST_TOTAL_SHARDS", "9"}, {"GTEST_SHARD_INDEX", "8"}}, {{"GTEST_SHARD_INDEX", "1"}, {"GTEST_TOTAL_SHARDS", "2"}}, {{"GTEST_LIST_TESTS", "1"}}, {{"GTEST_REPEAT", "0"}}}) {
+             {{"GTEST_TOTAL_SHARDS", "2"}, {"GTEST_SHARD_INDEX", "1"}}, {{"GTEST_TOTAL_SHARDS", "1"}, {"GTEST_SHARD_INDEX", "0"}}, {{"GTEST_TOTAL_SHARDS", "9"}, {"GTEST_SHARD_INDEX", "8"}}, {{"GTEST_SHARD_INDEX", "1"}, {"GTEST_TOTAL_SHARDS", "2"}}, {{"GTEST_TOTAL_SHARDS", "2"}}, {{"GTEST_SHARD_INDEX", "0"}}, {{"GTEST_TOTAL_SHARDS", "2"}, {"GTEST_SHARD_INDEX", "2"}}, {{"GTEST_TOTAL_SHARDS", "1"}, {"GTEST_SHARD_INDEX", "1"}},
+             {{"GTEST_LIST_TESTS", "1"}}, {{"GTEST_REPEAT", "0"}}}) {
         for (const auto& args : std::vector<std::vector<std::string>>{{}, {"--gtest_filter=*.One"}, {"--gtest_filter=A.Two"}, {"--gtest_also_run_disabled_tests"}, {"--gtest_also_run_disabled_tests=0"}})
             compare(args, env);
     }
@@ -1105,6 +1141,7 @@ TEST_P(OneGenerator, GoogleTestFiltersMeanWhatItDoesWithThem) {
         return at == said.npos ? "" : said.substr(at);
     };
     const std::string why = ", which selects no test, and GoogleTest calls that a pass";
+    EXPECT_EQ(notes({{none + "1:No.2"}}), note + none + "1:No.2" + why + "\n");  // nothing about a ":" in a name
     EXPECT_EQ(notes({{none + "1"}}), note + none + "1" + why + "\n");
     EXPECT_EQ(notes({{none + "1"}, {none + "2"}}), note + none + "1" + why + ". The same goes for " + none + "2\n");
     EXPECT_EQ(notes({{none + "1"}, {none + "2"}, {none + "3"}}), note + none + "1" + why + ". The same goes for " + none + "2 and " + none + "3\n");
@@ -1257,6 +1294,9 @@ TEST_P(OneGenerator, TestsFromMacrosAreNamedIfNothingStartsThem) {
     ASSERT_TRUE(make());
     ASSERT_EQ(record(), 0);
     EXPECT_NE(said.find("Few.E at few.cpp:6, Few.F at few.cpp:7 and 1 more\n"), said.npos) << said;
+    dir.write("b/CTestTestfile.cmake", "");  // that CTest has no tests at all is said once
+    ASSERT_EQ(record(), 0);
+    EXPECT_EQ(said.find(about), said.npos) << said;
 }
 
 #ifdef RSNR_HAVE_CATCH2
@@ -1294,13 +1334,15 @@ TEST_P(OneGenerator, Catch2SpecsMeanWhatItDoesWithThem) {
     write("t.cpp", "#include <catch2/catch_test_macros.hpp>\n#include <cstdio>\nTEST_CASE(\"a one\", \"[x]\") { std::puts(\"RAN a one\"); }\nTEST_CASE(\"a two\", \"[y]\") { std::puts(\"RAN a two\"); }\n"
                    "TEST_CASE(\"b, c\", \"[x]\") { std::puts(\"RAN b, c\"); }\nTEST_CASE(\"hidden\", \"[.][x]\") { std::puts(\"RAN hidden\"); }\n"
                    "TEST_CASE(\"v[0]\") { std::puts(\"RAN v[0]\"); }\nTEST_CASE(\"\\\"q\\\"\") { std::puts(\"RAN \\\"q\\\"\"); }\nTEST_CASE(\"~n\") { std::puts(\"RAN ~n\"); }\n"
-                   "TEST_CASE(\"a*\") { std::puts(\"RAN a*\"); }\nTEST_CASE(\"b\\\\s\") { std::puts(\"RAN b\\\\s\"); }\n");
+                   "TEST_CASE(\"a*\") { std::puts(\"RAN a*\"); }\nTEST_CASE(\"b\\\\s\") { std::puts(\"RAN b\\\\s\"); }\n"
+                   "TEST_CASE(\"exclude:a one\") { std::puts(\"RAN exclude:a one\"); }\n");
     ASSERT_TRUE(configure() && make());
     for (const auto& args : std::vector<std::vector<std::string>>{
              {}, {"a one"}, {"a*"}, {"[x]"}, {"~[x]"}, {"[x],[y]"}, {"b\\, c"}, {"b, c"}, {"v\\[0\\]"}, {"v[0]"}, {"\"q\""}, {"~n"}, {"exclude:a one"}, {"b\\\\s"}, {"b\\s"}, {"A ONE"}, {"hidden"}, {"[.]"}, {"a one", "--durations", "yes"}, {"-r", "compact", "a two"}, {"-s", "[y]"}, {"-c", "a one"},
              {"--order", "decl", "--shard-count", "2", "--shard-index", "0"}, {"--order=lex", "--shard-count", "2", "--shard-index", "1", "[x]"}, {"--shard-count=2", "--order=decl", "a one"},
              {"--shard-count", "2", "--shard-index", "1", "a one", "--order", "decl"}, {"--order", "rand", "--rng-seed", "7", "--shard-count", "2"},
-             {"--list-tests"}, {"--list-tags", "[x]"}, {"--help"}, {"-h"}, {"-?"}, {"no such test"}, {"-#", "[#t]"}, {"--filenames-as-tags", "[#t]"}, {"--filenames-as-tags", "[#u]"}})
+             {"--list-tests"}, {"--list-tags", "[x]"}, {"--help"}, {"-h"}, {"-?"}, {"no such test"}, {"-#", "[#t]"}, {"--filenames-as-tags", "[#t]"}, {"--filenames-as-tags", "[#u]"},
+             {"a one", "a two"}, {"a one", "[y]"}, {"a one\\"}, {"a\\ one"}})
         compare(args);
     // Options with a value, which is no test spec. Not every version has all of them.
     int known = 0;
@@ -1319,7 +1361,11 @@ TEST_P(OneGenerator, Catch2SpecsMeanWhatItDoesWithThem) {
     compare({"--input-file", names});
     compare({"--input-file=" + names});
     compare({"-f", names, "a two"});
-    EXPECT_EQ(recorded("t", {"--shard-count", "2"}).size(), 8u) << "which half is a matter of chance";
+    for (const auto& order : std::vector<std::vector<std::string>>{{}, {"--order", "rand"}, {"--order=rand"}, {"--order", "random"}}) {
+        std::vector<std::string> args{"--shard-count", "2"};
+        args.insert(args.end(), order.begin(), order.end());
+        EXPECT_EQ(recorded("t", args).size(), 9u) << "which half is a matter of chance";
+    }
     recorded("t", {"--shard-count", "20", "--shard-index", "19", "--order", "decl"});
     EXPECT_EQ(said.find("note:"), said.npos) << said;
     recorded("t", {"no such test"});
@@ -1350,18 +1396,45 @@ TEST_P(OneGenerator, DoctestFiltersMeanWhatItDoesWithThem) {
              {"-c"}, {"--count"}, {"-nr"}, {"--no-run=true"}, {"-nr=false"}, {"-v"}, {"--dt-version"}, {"-h"}, {"--help"}, {"-?"}, {"-ltc"}, {"--dt-list-test-suites"}, {"-lr"}, {"-e"}, {"-s", "-d"},
              {"--test-case-exclude=a*"}, {"-sf=*t.cpp"}, {"--source-file=*none*"}, {"-sfe=*t.cpp"}, {"--source-file-exclude=*t.cpp"}, {"--test-suite=s"}, {"--test-suite-exclude=s"}, {"-tc=A ONE", "--case-sensitive"},
              {"--no-skip"}, {"--order-by=name", "-l=2"}, {"-ob=rand", "-rs=3", "-l=2"}, {"--order-by=rand", "--rand-seed=5", "-f=4"}, {"--list-test-cases"}, {"-lts"}, {"--list-reporters"},
-             {"-nr=0"}, {"-nr=off"}, {"-nr=no"}, {"-nr=1"}, {"-nr=yes"}, {"-tc=a one\\"}, {"-tc=a\\ one"}, {"-tc=b\\, c,a one"}, {"-tc=,"}, {"-tc=b\\, d"}})
+             {"-nr=0"}, {"-nr=off"}, {"-nr=no"}, {"-nr=1"}, {"-nr=yes"}, {"-tc=a one\\"}, {"-tc=a\\ one"}, {"-tc=b\\, c,a one"}, {"-tc=,"}, {"-tc=b\\, d"},
+             {"-ts=s", "-tc=a one"}, {"-tce=a*", "-tc=a one"}, {"-ns", "-tc=off"}, {"--dt-list-reporters"}, {"-list-reporters"}, {"-list-test-cases"}, {"--dt-list-test-cases"}})
         compare(args);
     recorded("t", {"-tc=no such test"});
     EXPECT_EQ(report(), 1);
     EXPECT_NE(text.find("-tc=no such test, which selects no test"), text.npos) << text;
     EXPECT_EQ(said.find("CMake"), said.npos) << said;
+    recorded("t", {"-tc=x;y"});
+    EXPECT_EQ(said.find("CMake"), said.npos) << said;
+    recordedAll("t", {{"-tc=in [0, 1);x"}, {"-tc=no such test"}});
+    EXPECT_NE(said.find("CMake took several names for one"), said.npos) << said;
     EXPECT_EQ(recorded("t", {"-tc=no such test"}, "DISABLED TRUE"), Names{});
     EXPECT_EQ(said.find("note:"), said.npos) << said;
     EXPECT_EQ(recorded("t", {"-tc=a one"}, "DISABLED TRUE"), Names{});
     EXPECT_EQ(report(), 1);
     EXPECT_EQ(causes["a one"], "switched-off");
     EXPECT_EQ(causes["a two"], "not-in-ctest");
+}
+
+TEST_P(OneGenerator, DoctestOptionsMayMeanSomethingElse) {
+    cmakeLists("add_executable(t t.cpp)\ntarget_link_libraries(t doctest::doctest)\nadd_test(NAME t COMMAND t)\n", "doctest REQUIRED");
+    write("t.cpp", "#define DOCTEST_CONFIG_IMPLEMENT\n#include <doctest/doctest.h>\n#include <cstdio>\n#include <cstring>\nTEST_CASE(\"one\") { std::puts(\"RAN one\"); }\n"
+                   "int main(int n, char** arg) {\n  int left = 1;\n  for (int i = 1; i < n; ++i) if (std::strcmp(arg[i], \"-v\")) arg[left++] = arg[i];  // -v is its own\n"
+                   "  return doctest::Context(left, arg).run();\n}\n");
+    ASSERT_TRUE(configure() && make());
+    for (const std::string option : {"-v", "-h", "--version"}) compare({option});
+}
+
+TEST_P(OneGenerator, TwoFrameworksInOneProgramHaveTheirOwnFilters) {
+    cmakeLists("find_package(doctest REQUIRED)\nadd_executable(t t.cpp d.cpp)\ntarget_link_libraries(t GTest::gtest doctest::doctest)\nadd_test(NAME t COMMAND t)\n");
+    write("d.cpp", "#define DOCTEST_CONFIG_IMPLEMENT\n#include <doctest/doctest.h>\n#include <cstdio>\nTEST_CASE(\"one\") { std::puts(\"RAN one\"); }\nTEST_CASE(\"two\") { std::puts(\"RAN two\"); }\n"
+                   "int doctests(int n, char** arg) { return doctest::Context(n, arg).run(); }\n");
+    write("t.cpp", gtest("#include <cstdio>\nTEST(A, One) { std::puts(\"RAN A.One\"); }\nTEST(A, Two) { std::puts(\"RAN A.Two\"); }\nint doctests(int, char**);\n"
+                         "int main(int n, char** arg) {\n  testing::InitGoogleTest(&n, arg);\n  const int bad = RUN_ALL_TESTS();\n  return doctests(n, arg) + bad;\n}\n"));
+    ASSERT_TRUE(configure() && make());
+    for (const auto& args : std::vector<std::vector<std::string>>{{}, {"--gtest_filter=A.One"}, {"-tc=one"}, {"--gtest_filter=A.One", "-tc=two"}, {"--gtest_filter=No.Such"}, {"-tc=none"}}) {
+        const Names really = ran("t", args);
+        EXPECT_EQ(recorded("t", args), really) << ::testing::PrintToString(args);
+    }
 }
 
 TEST_P(OneGenerator, DiscoveredDoctestsWithOddNamesAreCompared) {
