@@ -527,6 +527,19 @@ TEST(BuildFiles, ExpectedOutputAndLooseGlobsAreNoMention) {
     EXPECT_EQ(b.find("t/listed_test.cpp").where, "sources.txt:2");
 }
 
+TEST(BuildFiles, AGlobOverAllFilesOfAVariableDirectoryMeansTheFilesBelow) {
+    TempDir d;
+    const std::string each = "function(each folder)\n  file(GLOB S \"${folder}/**\")\n  foreach(s ${S})\n    if(s MATCHES cpp)\n      add_executable(x ${s})\n    endif()\n  endforeach()\nendfunction()\n";
+    d.write("CMakeLists.txt", "if(DOCS)\n  add_subdirectory(docs)\nendif()\n" + each);
+    d.write("docs/CMakeLists.txt", each + "each(${CMAKE_CURRENT_SOURCE_DIR})\n");
+    d.write("tools.cmake", each);
+    d.write("other/CMakeLists.txt", "file(GLOB S ${DATA}/*.*)\nadd_custom_target(copy COMMAND cp ${S} .)\n");
+    BuildFiles b(d.path(), {});
+    for (const auto* f : {"docs/a_test.cpp", "docs/more/b_test.cpp"}) EXPECT_EQ(b.find(f).kind, Mention::Kind::Conditional) << f;
+    EXPECT_EQ(b.find("docs/a_test.cpp").where, "docs/CMakeLists.txt:2");
+    for (const auto* f : {"a_test.cpp", "tests/a_test.cpp", "other/a_test.cpp"}) EXPECT_EQ(b.find(f).kind, Mention::Kind::Nowhere) << f;
+}
+
 TEST(BuildFiles, KnowsWhichOfTwoFilesIsMeant) {
     TempDir d;
     d.write("CMakeLists.txt", "add_test(x ${ROOT}/far_test.cpp)\nadd_subdirectory(a)\n");
