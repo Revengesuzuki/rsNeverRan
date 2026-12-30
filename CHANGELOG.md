@@ -18,6 +18,8 @@ And tests that were judged wrongly the other way round:
 - If the first CTest entry of a program sets `GTEST_TOTAL_SHARDS`, the tests of the other shards were not found in the program.
 - `GTEST_ALSO_RUN_DISABLED_TESTS=1` runs the tests with `DISABLED_`, and `--gtest_also_run_disabled_tests=0` does not.
 
+A `CMakeLists.txt` that no recorded build read may build every file of a directory that a function gets, as in `file(GLOB files "${folder}/*")`. Test files below it were reported as named in no build file. Now they are listed.
+
 The last line of a report said "Every test is in a recorded build" even if some of them are only in the allow file. Now it mentions that file.
 
 A test that a macro of the project or `RegisterTest()` makes is still not counted. But if CTest does not start it, and its program has ordinary tests too, the report now has a note with its name and place.

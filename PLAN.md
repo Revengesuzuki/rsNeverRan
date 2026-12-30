@@ -52,7 +52,7 @@ Missed tests: 193 cases made on purpose in 15 projects of the second trial, none
 
 0.6.5 is out (27 December). What each version changed is in [CHANGELOG.md](CHANGELOG.md).
 
-0.6.6 is ready on the branch `add-tests` and not released. All 218 tests pass on Linux with GCC and Clang. On macOS and Windows it was not tested, because GitHub Actions was not available when it was finished. For Windows only two things were checked: the sources compile with MinGW, and CTest 4.0 under Wine starts all tests if `GTEST_FILTER` is set to nothing.
+0.6.6 is ready on the branch `add-tests` and not released. All 222 tests pass on Linux with GCC and Clang. On macOS and Windows it was not tested, because GitHub Actions was not available when it was finished. For Windows only two things were checked: the sources compile with MinGW, and CTest 4.0 under Wine starts all tests if `GTEST_FILTER` is set to nothing.
 
 The whole suite passes for 0.6.5: 213 tests on Linux with GCC and Clang and on macOS, 266 on Windows with Visual C++ and all four generators in one run of about 15 minutes (3 of them skipped, for file names outside ASCII with Ninja and NMake). To repeat that run, choose `windows` and enter `.` as the name.
 
@@ -74,11 +74,23 @@ Twelfth trial, planned on 31 December, for the rules that are new in 0.6.6. Thes
 
 Only 4 of the 59 projects could be recorded. So a second list was made before anything of it was built, by the same rules but with searches for `gtest_discover_tests`, `catch_discover_tests` and `add_test` with `GTest::gtest_main` or `Catch2::Catch2WithMain`. They gave 745 projects, and 83 are left. All of them are tried.
 
+Result, 31 December. Of the 142 projects 48 did not configure, 10 did not compile or link, 15 were too large, 36 had no `CMakeLists.txt` in the top directory and 15 had fewer than 3 files with tests. 18 were recorded, 3 of them without their tests. `report` gave the same for 0.6.5 and 0.6.6 in all 18.
+
+154 tests were reported in 4 projects. 97 are real and in 2 projects whose test programs are not part of `all`, so these are not in the table of the README. 2 are benchmarks that a target of the project starts, which the report says. The other 55 are false alarms in one project: a function gets a directory and builds each file in it, with `file(GLOB files "${folder}/**")`, and the option for it was off. Now a pattern like `${folder}/*` in a `CMakeLists.txt` that was not read stands for the files below its own directory, and the 55 tests are listed. In the other 17 projects, and in 8 of the 9 that were compared on 27 December, no test changed its result. The ninth was not repeated.
+
+The trial did not answer the second question. None of the 18 projects has a filter that selects nothing, an option that GoogleTest does not know, or a test from a macro that CTest does not start.
+
 Tests added by gtest_add_tests(), 27 December. A test project has 22 tests written in different ways: over several lines, two in one line, with a comment or a tab between the parentheses, in a header, by a macro, `TEST_P`, `TYPED_TEST`, `TYPED_TEST_P`, `DISABLED_` and more. CTest starts everything that `gtest_add_tests()` registers, and the names that ran are compared with the record. With CMake 3.28 nothing was wrong. With CMake 4.5 the second test in a line does not run, and 0.6.5 called it started. The change in CMake came with 3.30. The README lists what `gtest_add_tests()` leaves out. Tests that a macro makes were not mentioned at all. They are still not counted, because the source reader does not see them, but there is a note now. In a program without any ordinary test there is none, because such a program is not started.
 
 The other errors in 0.6.6 came from more command lines in the tables of the tests that compare a filter with what the program does. Tried with GoogleTest 1.8.1, 1.10, 1.12, 1.14 and 1.17, Catch2 3.4 and 3.12, doctest 2.4.11 and 2.4.12, CMake 3.28 and 4.5. With GoogleTest 1.8.1 only the table of filters was tried, because the other test projects use a macro that it does not have. Nine open-source projects with 5,146 tests get the same report from 0.6.5 and 0.6.6, apart from one new note.
 
-Changing the code on purpose again, 27 December, only the parts of `record.cpp` for filters and names: 754 small changes, 4 of them did not compile. The tests written until then noticed 530 of 739, those written since 638 of 750. The 112 that are left were not sorted one by one. Many of them only ask the program once more than needed. No test has a program with two test frameworks in it, or one with a disabled test that does not answer when it is asked about a filter.
+Changing the code on purpose again, 27 December, only the parts of `record.cpp` for filters and names: 754 small changes, 4 of them did not compile. The tests written until then noticed 530 of 739, those written since 638 of 750. The 112 that were left have been read one by one since.
+
+Result of the reading, 31 December. Three errors were behind them, and each got a failing test first: a backslash in `--gtest_filter`, only one of the two shard variables, and a filter in a program with two frameworks. With the new tests 671 of 756 changes are noticed and 85 are not:
+
+- 3 are in a line for Windows, which was not compiled.
+- 9 are noticed with another GoogleTest: 8 with version 1.10, which shows its help for `-h`, `-?` and `/?`, and 1 with the development version, which has `--gtest_fail_if_no_test_selected`.
+- 73 change no result that a test could show. Most of them ask the program although the answer is known, or ask it again. Others matter only if the time limit is hit exactly. The rest are conditions that another one repeats, a comparison one character behind the end of a name, or the wording of a note.
 
 Eleventh trial, planned on 27 December, for names that the discovery commands of CMake cannot pass on. These rules were uploaded before the first project was built.
 
