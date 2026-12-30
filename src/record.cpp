@@ -19,6 +19,7 @@ namespace rsnr {
 namespace {
 
 struct Listed {  // one test as a binary reports it
+    Framework framework = Framework::Unknown;
     std::string name;
     std::string file;
     int line = 0;
@@ -443,10 +444,15 @@ private:
         }
         const CTestEntry* like = starts.empty() ? nullptr : starts.front().first;
 
+        auto from = [&](Framework f) { for (auto& t : b.tests) if (t.framework == Framework::Unknown) t.framework = f; };
         if (b.gtest) listGtest(b, like);
+        from(Framework::GoogleTest);
         if (b.catch2 && b.error.empty()) listCatch(b, like, {}, b.tests);
+        from(Framework::Catch2);
         if (b.doctest && b.error.empty()) listDoctest(b, like);
+        from(Framework::Doctest);
         if (b.boost && b.error.empty()) listBoost(b, like);
+        from(Framework::BoostTest);
         if (!b.error.empty()) {
             notes_.push_back(b.path + " could not list its tests: " + b.error);
             return;
@@ -463,7 +469,22 @@ private:
             return;
         }
         if (ctest_.empty()) return;
-        credit(b, starts);
+        // Each framework reads the command line for itself.
+        const Framework all[] = {Framework::GoogleTest, Framework::Catch2, Framework::Doctest, Framework::BoostTest};
+        for (const Framework f : all) {
+            Binary one;
+            one.path = b.path;
+            one.gtest = f == Framework::GoogleTest;
+            one.catch2 = f == Framework::Catch2;
+            one.doctest = f == Framework::Doctest;
+            one.boost = f == Framework::BoostTest;
+            const auto from = std::stable_partition(b.tests.begin(), b.tests.end(), [&](const Listed& t) { return t.framework != f; });
+            if (from == b.tests.end()) continue;
+            one.tests.assign(std::make_move_iterator(from), std::make_move_iterator(b.tests.end()));
+            b.tests.erase(from, b.tests.end());
+            credit(one, starts);
+            std::move(one.tests.begin(), one.tests.end(), std::back_inserter(b.tests));
+        }
     }
 
     // The custom target, custom command or POST_BUILD step that starts this program.
@@ -494,22 +515,24 @@ private:
     static GtestOptions gtestOptions(const CTestEntry* c, std::size_t at) {
         GtestOptions g;
         std::string shards, shard;
+        bool lists = false, never = false;
         for (const auto& [k, v] : c->env) {
             if (k == "GTEST_FILTER") g.filter = v;
 #ifdef _WIN32  // an empty variable does not exist there
             if (g.filter && g.filter->empty()) g.filter.reset();
 #endif
             if (k == "GTEST_ALSO_RUN_DISABLED_TESTS") g.alsoOff = v && *v != "0";
-            if (k == "GTEST_REPEAT") g.startsNothing = v == "0";
+            if (k == "GTEST_REPEAT") never = v == "0";
             if (k == "GTEST_TOTAL_SHARDS") shards = v.value_or("");
             if (k == "GTEST_SHARD_INDEX") shard = v.value_or("");
         }
-        if (std::atoi(shards.c_str()) > 1 && !shard.empty()) {
+        if (!shards.empty() || !shard.empty()) {
             g.shards = std::atoi(shards.c_str());
             g.shard = std::atoi(shard.c_str());
+            // It stops with an error if only one is set, or the index is too high.
+            if (shards.empty() || shard.empty() || g.shard < 0 || g.shard >= g.shards) g.startsNothing = true;
         }
         static const std::set<std::string> switches{"break_on_failure", "catch_exceptions", "print_time", "shuffle", "throw_on_failure"}, values{"color", "death_test_style", "output", "random_seed"};
-        bool lists = false;
         for (std::size_t i = at + 1; i < c->command.size(); ++i) {
             const auto& a = c->command[i];
             const auto eq = a.find('=');
@@ -518,7 +541,7 @@ private:
             if (key == "--gtest_filter" && eq != a.npos) g.filter = value;
             else if (key == "--gtest_also_run_disabled_tests") g.alsoOff = yes;
             else if (key == "--gtest_list_tests") lists = yes;
-            else if (key == "--gtest_repeat" && eq != a.npos) g.startsNothing = value == "0";
+            else if (key == "--gtest_repeat" && eq != a.npos) never = value == "0";
             else {
                 g.rest.push_back(a);
                 const std::string name = startsWith(a, "--gtest_") ? key.substr(8) : "";
@@ -526,7 +549,7 @@ private:
                 if (a == "-h" || a == "-?" || a == "/?" || startsWith(a, "-gtest_") || startsWith(a, "/gtest_") || (startsWith(a, "--gtest_") && !old)) g.unsure.push_back(a);
             }
         }
-        g.startsNothing |= lists;
+        g.startsNothing |= lists || never;
         return g;
     }
     // GoogleTest takes an option it does not know, or one without its value, for a question.
@@ -573,7 +596,7 @@ private:
                 std::vector<Listed*> chosen;
                 if (!g.filter) for (auto& t : b.tests) chosen.push_back(&t);
                 else if (!g.filter->empty() && g.filter->find_first_of("*?:-") == std::string::npos) {
-                    if (const auto it = byName.find(noBackslash(*g.filter)); it != byName.end()) chosen = it->second;
+                    if (const auto it = byName.find(noBackslash(*g.filter)); it != byName.end()) std::copy_if(it->second.begin(), it->second.end(), std::back_inserter(chosen), [&](const Listed* t) { return t->name == *g.filter; });
                 } else for (auto& t : b.tests) if (gtestFilterMatches(*g.filter, t.name)) chosen.push_back(&t);
                 if (chosen.empty() && g.filter && std::none_of(rest.begin(), rest.end(), [](const std::string& a) { return startsWith(a, "--gtest_fail_if_no_test_selected"); })) selectsNothing(c, "--gtest_filter=" + *g.filter);
                 // The program deals the tests it would run to the shards, one after the other.
@@ -582,7 +605,7 @@ private:
                     const bool off = !g.alsoOff && disabledByName(t->name);
                     if (off || n++ % g.shards == g.shard) mark(*t, c->disabled, g.alsoOff);
                 }
-                if (g.filter || (!b.catch2 && !b.doctest && !b.boost)) continue;
+                continue;
             }
             if (b.doctest) {
                 if (const std::string none = creditDoctest(b, c, rest, asked); !none.empty()) selectsNothing(c, none);
