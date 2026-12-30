@@ -99,7 +99,7 @@ std::string basicVerdict(const Report& r) {
     if (n) return plural(n, "test") + " not in any recorded build" + (u ? "; " + plural(u, "more test") + " could not be checked" : "");
     if (u) return "No finding, but " + plural(u, "test") + " could not be checked";
     if (!r.entries.empty()) return "No failure; " + plural(r.entries.size(), "test") + " not in any recorded build for the reasons above";
-    return "Every test is in a recorded build";
+    return std::string("Every test is in a recorded build") + (r.allowed ? " or in the allow file" : "");
 }
 
 std::string verdict(const Report& r) {
