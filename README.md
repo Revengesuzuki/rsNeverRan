@@ -51,7 +51,7 @@ The program is then in `rsNeverRan/build`, or in `rsNeverRan/build/Release` with
 
 Your project has to be built by CMake with Ninja, Ninja Multi-Config, one of the Makefile generators or Visual Studio. Xcode builds cannot be recorded. It has been tried on
 
-- Linux with GCC 11 to 14 and Clang 18, GoogleTest 1.14, Catch2 2.4 to 3.16, doctest 1.0 to 2.5 and Boost.Test 1.83
+- Linux with GCC 11 to 14 and Clang 18, GoogleTest 1.10 to 1.17, Catch2 2.4 to 3.16, doctest 1.0 to 2.5 and Boost.Test 1.83
 - Windows with Visual C++ on GitHub's `windows-2025` runner, GoogleTest 1.15, Catch2 3.7, doctest 2.4 and Boost.Test 1.87, with Ninja, Ninja Multi-Config, NMake and Visual Studio 2026
 - macOS 15 (Apple silicon) with Homebrew's GoogleTest, Catch2, doctest and Boost.Test
 

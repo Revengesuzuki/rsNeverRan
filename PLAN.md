@@ -61,6 +61,17 @@ The whole suite passes for 0.6.5: 213 tests on Linux with GCC and Clang and on m
 3. Bazel, Meson and Xcode are not planned.
 4. From 21 January only audit and bug fixes.
 
+Twelfth trial, planned on 31 December, for the rules that are new in 0.6.6. These rules were uploaded before the first project was built.
+
+- Questions: how many tests does 0.6.6 report by mistake in projects it has never seen, and are its new notes right?
+- Source: 7 code searches on GitHub, up to 100 results each: `gtest_add_tests` with `path:CMakeLists.txt`, `path:*.cmake`, `path:test/CMakeLists.txt`, with `SOURCES` and `path:tests/CMakeLists.txt`, and with `EXTRA_ARGS`, then `GTEST_TOTAL_SHARDS path:CMakeLists.txt` and `testing::RegisterTest language:C++`. They gave 618 projects.
+- Left out: every project that the eighth or the ninth trial could have taken, by the SHA-256 of `rsNeverRan-8:owner/name` (lower 45%) and `rsNeverRan-9:owner/name` (lower 75%). Of several projects with the same name only the first counts. 59 are left. A few may have been in one of the trials whose names were not kept.
+- Order: the SHA-256 of `rsNeverRan-12:owner/name`, from the bottom. All 59 are tried.
+- Skipped without a build: more than 100 MB of files with submodules, no `CMakeLists.txt` in the top directory, fewer than 3 files with tests.
+- Build: Linux on x86-64, GCC 13, CMake 3.28, Ninja, `-O0`, `BUILD_TESTING=ON` and every option of the project with TEST in its name. 3 minutes to configure, 8 minutes to build. Nothing is adjusted by hand for one project.
+- Each build is recorded by the released 0.6.5 and by the version on `add-tests`. Every reported file is checked by hand by the rules of the eighth trial, and so is every difference between the two.
+- Limits: as in the eighth trial. The projects are chosen for how they register tests, and some are copies of well-known ones.
+
 Tests added by gtest_add_tests(), 27 December. A test project has 22 tests written in different ways: over several lines, two in one line, with a comment or a tab between the parentheses, in a header, by a macro, `TEST_P`, `TYPED_TEST`, `TYPED_TEST_P`, `DISABLED_` and more. CTest starts everything that `gtest_add_tests()` registers, and the names that ran are compared with the record. With CMake 3.28 nothing was wrong. With CMake 4.5 the second test in a line does not run, and 0.6.5 called it started. The change in CMake came with 3.30. The README lists what `gtest_add_tests()` leaves out. Tests that a macro makes were not mentioned at all. They are still not counted, because the source reader does not see them, but there is a note now. In a program without any ordinary test there is none, because such a program is not started.
 
 The other errors in 0.6.6 came from more command lines in the tables of the tests that compare a filter with what the program does. Tried with GoogleTest 1.8.1, 1.10, 1.12, 1.14 and 1.17, Catch2 3.4 and 3.12, doctest 2.4.11 and 2.4.12, CMake 3.28 and 4.5. With GoogleTest 1.8.1 only the table of filters was tried, because the other test projects use a macro that it does not have. Nine open-source projects with 5,146 tests get the same report from 0.6.5 and 0.6.6, apart from one new note.
