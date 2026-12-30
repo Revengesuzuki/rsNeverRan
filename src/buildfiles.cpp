@@ -311,13 +311,19 @@ void BuildFiles::readGlobs(const std::string& rel, const std::vector<std::string
     static const std::regex start(R"(\b(file\s*\(\s*GLOB(_RECURSE)?|aux_source_directory\s*\()\s*(.*))", std::regex::icase);
     const std::string dir = rel.find('/') == rel.npos ? "" : rel.substr(0, rel.rfind('/') + 1);
     auto add = [&](std::string p, bool recursive, std::size_t n, const std::string& command) {
+        // "${dir}/*" could mean any file of any directory. In a CMakeLists.txt it is most likely one of those below it.
+        static const std::regex all(R"(^\$\{[^}]*\}/\*+(\.\*)?$)");
+        if (command.empty() && !dir.empty() && endsWith(rel, "CMakeLists.txt") && std::regex_search(p, all) && !startsWith(p, "${CMAKE_") && !startsWith(p, "${PROJECT_")) {
+            globs_.push_back({dir + "*", true, rel + ":" + std::to_string(n + 1), conditions[n], command});
+            return;
+        }
         static const std::regex root(R"(^\$\{(CMAKE_SOURCE_DIR|PROJECT_SOURCE_DIR|[A-Za-z0-9_]+_SOURCE_DIR)\}/)"), here(R"(^(\$\{CMAKE_CURRENT_(SOURCE|LIST)_DIR\}/|\./))"), var(R"(\$\{[^}]*\})");
         if (std::regex_search(p, here)) p = dir + std::regex_replace(p, here, "");
         else if (std::regex_search(p, root)) p = std::regex_replace(p, root, "");
         else if (p[0] != '$' && p[0] != '/') p = dir + p;
         const bool placed = p[0] != '$' && command.empty();
         p = std::regex_replace(p, var, "*");
-        // "${dir}/*.*" could mean any file of any directory. It is no sign of this one.
+        // Elsewhere "${dir}/*.*" is no sign of this file.
         static const std::regex sources(R"([^/]*\.(c|cc|cpp|cxx|c\+\+|C|h|hpp|cu|mm|c\*|\[[^\]]*\][a-z+]*)$)");
         if (placed || std::regex_search(p, sources)) globs_.push_back({p, recursive, rel + ":" + std::to_string(n + 1), conditions[n], command});
     };
