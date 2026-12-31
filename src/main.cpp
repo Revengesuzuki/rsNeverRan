@@ -126,9 +126,9 @@ int record(Args a) {
     onlyReplaceOwn(out, "tool");
     const auto r = rsnr::makeRecord(std::move(o));
     rsnr::writeFile(out, r.toJson().dump() + "\n");
-    std::size_t runs = 0, skipped = 0;
-    for (const auto& t : r.tests) runs += t.state == rsnr::State::Runs, skipped += t.state == rsnr::State::Skipped;
-    std::cout << "recorded " << r.tests.size() << " tests, " << runs << " of them in " << (r.pytest ? r.build ? "this job" : "this run" : "this build");
+    std::size_t all = 0, runs = 0, skipped = 0;
+    for (const auto& t : r.tests) all += t.state != rsnr::State::OtherName, runs += t.state == rsnr::State::Runs, skipped += t.state == rsnr::State::Skipped;
+    std::cout << "recorded " << all << " tests, " << runs << " of them in " << (r.pytest ? r.build ? "this job" : "this run" : "this build");
     if (skipped) std::cout << ". " << skipped << " more skipped " << (skipped == 1 ? "itself" : "themselves") << " when " << (r.pytest ? "the tests ran" : "CTest ran them");
     std::cout << "\n";
     if (r.hasCoverage) {
