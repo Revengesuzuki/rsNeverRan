@@ -1211,6 +1211,19 @@ TEST_P(OneGenerator, ChangesNothingButItsOutput) {
     EXPECT_EQ(after, before);
 }
 
+// Both files have a test in the same line. The one in third_party/ is not in the report.
+TEST_P(OneGenerator, AFileOfThirdPartiesDoesNotStandForItsNamesake) {
+    cmakeLists("add_executable(theirs third_party/x_test.cpp y_test.cpp)\ntarget_link_libraries(theirs GTest::gtest_main)\nadd_test(NAME theirs COMMAND theirs)\n"
+               "add_executable(ours x_test.cpp)\ntarget_link_libraries(ours GTest::gtest_main)\nadd_test(NAME ours COMMAND ours)\n");
+    write("third_party/x_test.cpp", gtest("\nTEST(Their, One) {}\n"));
+    write("y_test.cpp", gtest("TEST(Our, Three) {}\n"));
+    write("x_test.cpp", gtest("#if X\nTEST(Our, One) {}\n#endif\nTEST(Our, Two) {}\n"));
+    ASSERT_TRUE(configure() && make());
+    ASSERT_EQ(record(), 0);
+    EXPECT_EQ(report(), 0) << text;
+    EXPECT_EQ(causes, (Causes{{"Our.One", "compiled-out"}})) << text;
+}
+
 TEST_P(Project, TestsThatSkipThemselvesAreListed) {
     cmakeLists("add_executable(t t.cpp)\ntarget_link_libraries(t GTest::gtest_main)\ngtest_discover_tests(t)\nadd_executable(u u.cpp)\ntarget_link_libraries(u GTest::gtest_main)\nadd_test(NAME u COMMAND u)\n");
     write("t.cpp", gtest("#include <cstdlib>\nTEST(A, Runs) {}\nTEST(A, Skips) { GTEST_SKIP() << \"no GPU\"; }\nTEST(A, OnRequest) { if (!std::getenv(\"RSNR_PLEASE\")) GTEST_SKIP(); }\n"
