@@ -68,11 +68,11 @@ To run the whole suite, choose `all` and enter `.` as the name. Without the `.`,
 
 How it works: `results.cpp` reads `LastTest.log`, in which CTest keeps the whole output of each entry. The JUnit file of CTest was not taken, because it cuts the output of a passed entry after 1,024 bytes. A test is called skipped only if every entry that starts it says so. `tests/random/skips.py` compares that with what the tests themselves write down.
 
-State of 1.0.0 (31 December): the code, its tests and the documentation are on the branch `skips`. On Linux the 286 tests pass with GCC, `harmless.py` finds nothing, and with seeds from 1,010,000 on nothing was wrong in 1,684 command lines for doctest, Catch2 and Boost.Test, 87 projects of `targets.py`, those of `projects.py` for six minutes, 27 programs of `sources.py`, 1,400 sets of records, 700 trees of CMake files and 160 seconds of fuzzing. `skips.py` found one error in the first version, an environment of GoogleTest that skips everything, and nothing in 120 projects after that. Still to do: CI on all systems, one complete reading of the code with the new feature, and the Action in a separate public example.
+1.0.0 is out (31 December). Before that, CI passed on all systems, the code was read once from beginning to end with the new feature, and the random programs ran with new seeds from 1,300,000 on. The only error was in `records.py` itself, whose rules had not been told about skipped tests. Four projects of other people were recorded after their tests had run. In one of them five tests skip themselves, all five were named, and the log of CTest agrees. The Action ran in [rsNeverRan-example](https://github.com/Revengesuzuki/rsNeverRan-example) with nothing but `contents: read`, on Linux, macOS and Windows.
 
 1. Try the Visual Studio generator on other people's projects on a Windows computer. Their names must not go into Actions, and there is no such computer to use yet.
 2. Bazel, Meson and Xcode are not planned.
-3. Pass the gate for 1.0.0.
+3. 2.0.0, see below.
 
 Main versions come one after the other, 1.0.0, 2.0.0 and 3.0.0, and each brings one large new feature that somebody who uses the program notices. Corrections, audits and documentation only raise the small numbers. Before each main version:
 

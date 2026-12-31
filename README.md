@@ -68,7 +68,7 @@ $ ctest --test-dir build
 100% tests passed, 0 tests failed out of 2
 
 $ rsneverran record --build build --job linux -o linux.json
-recorded 3 tests, 2 of them in this build. 1 more skipped themselves when CTest ran them
+recorded 3 tests, 2 of them in this build. 1 more skipped itself when CTest ran them
 
 $ rsneverran report --source . --all linux.json
 rsNeverRan 1.0.0, 1 recorded build: linux
