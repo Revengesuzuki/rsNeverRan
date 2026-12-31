@@ -13,6 +13,7 @@ rand = random.Random(int(sys.argv[2]) if len(sys.argv) > 2 else 1)
 SIGNALS = int(sys.argv[3]) if len(sys.argv) > 3 else 60
 HERE = os.path.dirname(os.path.abspath(__file__))
 USER = 'rsnr-harmless'
+COVERAGE = ('-DCMAKE_CXX_FLAGS=--coverage',)
 G = '#include <gtest/gtest.h>\n'
 bad = checks = 0
 
@@ -66,10 +67,10 @@ add_test(NAME dt COMMAND dt WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 add_executable(bt tests/b.cpp)
 add_test(NAME bt COMMAND bt WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 ''',
-    'tests/g_a.cpp': G + 'TEST(A, b) {}\n',
-    'tests/c.cpp': '#include <catch2/catch_test_macros.hpp>\nTEST_CASE("cc") {}\n',
-    'tests/d.cpp': '#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN\n#include <doctest/doctest.h>\nTEST_CASE("dd") {}\n',
-    'tests/b.cpp': '#define BOOST_TEST_MODULE x\n#include <boost/test/included/unit_test.hpp>\nBOOST_AUTO_TEST_CASE(bb) {}\n',
+    'tests/g_a.cpp': G + 'TEST(A, b) {\n  EXPECT_TRUE(true);\n  for (int i = 0; i < 0; ++i) {\n    EXPECT_EQ(i, 1);\n  }\n}\n',
+    'tests/c.cpp': '#include <catch2/catch_test_macros.hpp>\nTEST_CASE("cc") {\n  CHECK(true);\n}\n',
+    'tests/d.cpp': '#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN\n#include <doctest/doctest.h>\nTEST_CASE("dd") {\n  CHECK(true);\n}\n',
+    'tests/b.cpp': '#define BOOST_TEST_MODULE x\n#include <boost/test/included/unit_test.hpp>\nBOOST_AUTO_TEST_CASE(bb) {\n  BOOST_TEST(true);\n}\n',
     'tests/lost.cpp': G + 'TEST(L, x) {}\n',
     'downloaded/x_test.cpp': G + 'TEST(Q, x) {}\n',
     '.gitignore': 'build/\ndownloaded/\n',
@@ -132,7 +133,7 @@ class Case:
 
 
 def nothing_else_changes():
-    kinds = [('Ninja', ()), ('Ninja Multi-Config', ()), ('Unix Makefiles', ()), ('Ninja', ('-DCMAKE_CXX_FLAGS=--coverage',)),
+    kinds = [('Ninja', ()), ('Ninja Multi-Config', ()), ('Unix Makefiles', ()), ('Ninja', COVERAGE), ('Unix Makefiles', ('-DCMAKE_CXX_COMPILER=clang++', *COVERAGE)),
              ('Ninja', ('-DCMAKE_CXX_COMPILER=clang++', '-DCMAKE_CXX_FLAGS=-fprofile-instr-generate -fcoverage-mapping'))]
     for generator, options in kinds:
         c = Case(generator, options)
@@ -148,14 +149,16 @@ def nothing_else_changes():
                 check('network', not re.search(r'(connect|socket)\(', trace), trace[:300])
                 started = {os.path.basename(x) for x in re.findall(r'execve\("([^"]+)".*= 0', trace)} - {'rsneverran'}
                 allowed = {'gt', 'ct', 'dt', 'bt', 'cmake', 'ctest', 'git', 'ninja'} if command[1] == 'record' else set()
-                check('programs', started <= allowed, started - allowed)
+                reads = {x for x in started if re.fullmatch(r'(x86_64-linux-gnu-)?gcov(-\d+)?|llvm-cov(-\d+)?', x)}
+                check('programs', started - reads <= allowed, started - allowed)
+                check('gcov', bool(reads) == ('--coverage' in str(options) and command[1] == 'record'), reads)
             for f in ('r.json', 'o.json'):
                 os.remove(c.d + '/out/' + f)
         c.done()
 
 
 def odd_places():
-    c = Case()
+    c = Case('Ninja', COVERAGE)
     o = c.d + '/out/'
     for at, dirs, files in os.walk(c.d + '/p'):
         if '/build' not in at:
@@ -182,7 +185,7 @@ def odd_places():
     c.expect('a new directory', c.record(o + 'a/b.json'), 0, ['out/a', 'out/a/b.json'])
     c.expect('a full disk', c.record('/dev/full'), 2, [])
     for where in ('', 'build', 'tests'):
-        for n in ('cmake', 'ninja', 'ctest', 'git', 'sh', 'cc', 'rsneverran'):
+        for n in ('cmake', 'ninja', 'ctest', 'git', 'sh', 'cc', 'gcov', 'gcov-13', 'x86_64-linux-gnu-gcov-13', 'rsneverran'):
             f = f'{where}/{n}'.lstrip('/')
             if not os.path.exists(c.d + '/p/' + f):
                 c.write(f, '#!/bin/sh\ntouch ' + c.d + '/out/planted\nexit 1\n')
@@ -193,7 +196,7 @@ def odd_places():
 
 
 def signals():
-    c = Case()
+    c = Case('Ninja', COVERAGE)
     for tested in (False, True):
         if tested:
             c.run('ctest', '--test-dir', 'build')

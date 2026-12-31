@@ -61,7 +61,12 @@ class Body:
             else: self.line(d, 'const char* s%d = "CHECK(} {"; (void)s%d;' % (len(self.out), len(self.out)))
 
 
-tried = bad = lines = missed = silent = hidden = 0
+def new_gcc(cxx, known={}):
+    if cxx not in known: known[cxx] = 'clang' not in cxx and int(subprocess.run([cxx, '-dumpversion'], capture_output=True, text=True).stdout.split('.')[0]) >= 11
+    return known[cxx]
+
+
+tried = bad = lines = missed = silent = hidden = ends = 0
 end = time.time() + limit
 while time.time() < end:
     r = random.Random(seed)
@@ -135,6 +140,8 @@ while time.time() < end:
         if want is False and (f, l) not in said: silent += 1; continue
         # Clang's data call all lines of some functions reached, also comments. Optimized code is mixed up by GCC too.
         if ('clang' in cxx or '-O1' in flags or '-O2' in flags) and said.get((f, l)) and not want: hidden += 1; continue
+        # GCC 11 and later count the end of a range-based loop at its last line, and that is the check if there are no braces.
+        if want is False and said.get((f, l)) and new_gcc(cxx) and re.match(r'\s*for \(.*\)$', open(S + '/' + f).read().split('\n')[l - 2]): ends += 1; continue
         if said.get((f, l)) != want: wrong.append((f, l, 'said', said.get((f, l)), 'really', want))
         if want is not None: lines += 1; missed += not want
     if {(c['file'], c['line']) for c in rep.get('checks', {}).get('not_reached', [])} != {k for k, v in said.items() if not v}: wrong.append('report')
@@ -143,5 +150,5 @@ while time.time() < end:
         print(seed, fw, cxx, flags, wrong[:4], x.stdout)
         if not os.path.exists("/tmp/checks_bad"): shutil.rmtree('/tmp/checks_bad', ignore_errors=True); shutil.copytree(W, '/tmp/checks_bad')
     seed += 1
-print('projects', tried, 'checks', lines, 'never reached', missed, 'without code', silent, 'hidden', hidden, 'bad', bad)
+print('projects', tried, 'checks', lines, 'never reached', missed, 'without code', silent, 'hidden', hidden, 'ends of loops', ends, 'bad', bad)
 shutil.rmtree(W, ignore_errors=True)
