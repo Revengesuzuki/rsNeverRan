@@ -123,16 +123,16 @@ for k in range(count):
         a,b=l.rstrip().rsplit(':',1);ran[(os.path.relpath(a,os.path.realpath(d)),int(b))]=1
     p=subprocess.run([P,'record','--source',d,'--pytest',xml,'-o',d+'.json'],capture_output=True,text=True)
     if p.returncode:
-        if ' has no test in it' in p.stderr or (not ran and 'none of the' in p.stderr): continue
+        if ' has no test in it' in p.stderr or (not ran and ('none of the' in p.stderr or 'and ran no test' in p.stderr)): continue
         print('seed',seed+k,p.stderr);bad+=1;continue
     j=json.load(open(d+'.json'));got={(t['file'],t['line']):t for t in j['tests']};tests+=len(got)
     for t in got.values(): states[t['state']]=states.get(t['state'],0)+1
     wrong=[('ran, but '+(got[x]['state']+': '+got[x]['evidence'] if x in got else 'not listed'),x) for x in ran if got.get(x,{}).get('state')!='runs']
     wrong+=[('did not run',x) for x,t in got.items() if t['state']=='runs' and x not in ran]
-    # In if and else the same name stands for two tests, and the result does not say which one ran.
+    # In if and else, or in an if and an import, the same name stands for two tests, and the result does not say which one ran.
     def name(x): return open(d+'/'+x[0],encoding='utf-8').read().split('\n')[x[1]-1].split('def ')[1].split('(')[0]
     def branch(x): return any(isinstance(n,ast.If) and n.col_offset==0 and n.lineno<x[1]<=n.end_lineno for n in ast.parse(open(d+'/'+x[0],encoding='utf-8').read()).body)
-    either=[w for w in wrong if w[0]=='did not run' and (branch(w[1]) or any(x!=w[1] and x[0]==w[1][0] and name(x)==name(w[1]) and branch(x) for x in got))]
+    either=[w for w in wrong if w[0]=='did not run' and (branch(w[1]) or any(x!=w[1] and name(x)==name(w[1]) and branch(x) for x in got))]
     branches+=len(either);wrong=[w for w in wrong if w not in either]
     if wrong: bad+=1;print('seed',seed+k,wrong[:4],p.stdout[-300:])
     # A second job with other tests. Whatever ran in one of the two is seen.
