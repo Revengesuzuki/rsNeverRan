@@ -252,3 +252,28 @@ TEST_F(Pytest, RunsAndBuildsStandNextToEachOther) {
     EXPECT_EQ(out.exitCode(), 0);
     EXPECT_NE(asText(out, false).find("2 recorded jobs"), std::string::npos);
 }
+
+TEST_F(Pytest, FollowsAnImportToTheRightOfTwoFiles) {
+    for (const char* f : {"a/base.py", "b/base.py", "b/c/base.py"}) dir.write(f, "class Base:\n    def test_a(self): pass\n");
+    dir.write("test_x.py", "from a.base import Base\nclass TestX(Base): pass\n");
+    dir.write("b/c/test_y.py", "from ..base import Base\nclass TestY(Base): pass\n");
+    dir.write("b/c/test_z.py", "from . import base as other\nclass TestZ(other.Base): pass\n");
+    auto ranIn = [&](const std::string& cases) {
+        std::string s;
+        for (const auto& t : record(cases).tests) if (t.state == State::Runs) s += t.file + " ";
+        return s;
+    };
+    EXPECT_EQ(ranIn(ran("test_x.TestX", "test_a")), "a/base.py ");
+    EXPECT_EQ(ranIn(ran("b.c.test_y.TestY", "test_a")), "b/base.py ");
+    EXPECT_EQ(ranIn(ran("b.c.test_z.TestZ", "test_a")), "b/c/base.py ");
+}
+
+TEST_F(Pytest, EndsWithImportsAndClassesInCircles) {
+    // Each file could mean any of the others.
+    for (int i = 0; i < 30; ++i) dir.write("d" + std::to_string(i) + "/utils.py", "from utils import *\nfrom x.utils import *\nclass A(B): pass\nclass B(A): pass\n");
+    // Many ways lead to the top.
+    std::string text = "from utils import *\nclass C0(A):\n    def test_a(self): pass\nclass D0(C0): pass\n";
+    for (int i = 1; i < 60; ++i) text += "class C" + std::to_string(i) + "(C" + std::to_string(i - 1) + ", D" + std::to_string(i - 1) + "): pass\nclass D" + std::to_string(i) + "(C" + std::to_string(i - 1) + ", D" + std::to_string(i - 1) + "): pass\n";
+    dir.write("test_a.py", text + "class TestE(C59, D59): pass\n");
+    EXPECT_EQ(states(record(ran("test_a.TestE", "test_a") + ran("test_a.TestE", "test_none"))), "test_a.py:3 C0::test_a runs\n");
+}
