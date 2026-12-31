@@ -4,6 +4,10 @@
 
 #include <algorithm>
 #include <cstdlib>
+#ifndef _WIN32
+#include <csignal>
+#include <sys/resource.h>
+#endif
 
 #include "temp_dir.h"
 #include "util.h"
@@ -79,6 +83,43 @@ TEST(Run, StartsNoProgramFromTheWorkingDirectory) {
     const auto r = run({"rsnr-planted", "-E", "true"}, dir.path());
     fs::current_path(before);
     EXPECT_FALSE(r.started);
+}
+
+// "C:\\a b.exe" without quotes would start C:\\a.exe if there is one.
+TEST(Run, StartsTheProgramWithTheSpace) {
+    TempDir dir;
+#ifdef _WIN32
+    const std::string end = ".exe";
+#else
+    const std::string end;
+#endif
+    fs::copy_file(RSNR_CMAKE, dir.path() / ("a b" + end));
+    dir.write("a" + end, "no program");
+    fs::permissions(dir.path() / ("a" + end), fs::perms::owner_all);
+    const auto r = run({(dir.path() / ("a b" + end)).string(), "-E", "true"}, dir.path());
+    EXPECT_TRUE(r.started);
+}
+
+TEST(Files, HalfAFileIsNotLeft) {
+    TempDir dir;
+#ifndef _WIN32
+    // With a limit for files the disk looks full.
+    rlimit before{};
+    ASSERT_EQ(getrlimit(RLIMIT_FSIZE, &before), 0);
+    rlimit small = before;
+    small.rlim_cur = 5000;
+    const auto handler = std::signal(SIGXFSZ, SIG_IGN);
+    ASSERT_EQ(setrlimit(RLIMIT_FSIZE, &small), 0);
+    EXPECT_THROW(writeFile(dir.path() / "big", std::string(100'000, 'x')), CannotCheck);
+    setrlimit(RLIMIT_FSIZE, &before);
+    std::signal(SIGXFSZ, handler);
+    EXPECT_EQ(fs::file_size(dir.path() / "big"), 0u);
+#endif
+    std::error_code ec;  // Windows may not allow links
+    fs::create_symlink(dir.path() / "elsewhere", dir.path() / "link", ec);
+    if (ec) return;
+    EXPECT_THROW(writeFile(dir.path() / "link", "text"), CannotCheck);
+    EXPECT_FALSE(fs::exists(dir.path() / "elsewhere"));
 }
 
 TEST(Run, UsesTheWorkingDirectory) {
