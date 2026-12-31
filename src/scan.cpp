@@ -91,15 +91,26 @@ private:
     }
     bool inNumber(std::size_t k) const {  // 1'000'000
         std::size_t b = k;
-        while (b > 0 && k - b < 1000 && (identChar(s_[b - 1]) || s_[b - 1] == '\'')) --b;
-        return k - b == 1000 || std::isdigit(static_cast<unsigned char>(at(b)));
+        while (b > 0 && k - b < 100 && (identChar(s_[b - 1]) || s_[b - 1] == '\'')) --b;
+        return k - b == 100 || std::isdigit(static_cast<unsigned char>(at(b)));
     }
     std::size_t quoted(std::size_t k, char q) const {
         for (++k; k < s_.size() && s_[k] != q; ++k) {
             if (s_[k] == '\n') return k;
-            if (s_[k] == '\\') ++k;
+            if (s_[k] == '\\') k += std::max<std::size_t>(1, continued(k) - (continued(k) > 0));
         }
         return std::min(k + 1, s_.size());
+    }
+
+    // Past spaces, comments and continued lines.
+    std::size_t skipBlank(std::size_t k) const {
+        while (k < s_.size()) {
+            if (std::isspace(static_cast<unsigned char>(s_[k]))) ++k;
+            else if (const auto n = continued(k)) k += n;
+            else if (const auto t = s_[k] == '/' ? skipToken(k) : k; t != k) k = t;
+            else break;
+        }
+        return k;
     }
 
     void step() {
@@ -174,9 +185,9 @@ private:
         const auto boost = kBoost.find(id);
         const bool suite = id == "BOOST_AUTO_TEST_SUITE" || id == "BOOST_FIXTURE_TEST_SUITE";
         if (id == "BOOST_AUTO_TEST_SUITE_END" && !suites_.empty()) suites_.pop_back();
-        std::size_t k = after;
-        while (std::isspace(static_cast<unsigned char>(at(k)))) ++k;
-        if ((!g && !suite && c == kCatch.end() && boost == kBoost.end()) || at(k) != '(') { i_ = after; return; }
+        const bool ours = g || suite || c != kCatch.end() || boost != kBoost.end();
+        const std::size_t k = ours ? skipBlank(after) : after;
+        if (!ours || at(k) != '(') { i_ = after; return; }
 
         const int startLine = line_;
         std::vector<std::string> args(1);
@@ -184,6 +195,7 @@ private:
         std::size_t e = k;
         for (; e < s_.size(); ++e) {
             char x = s_[e];
+            if (const auto n = continued(e)) { args.back() += ' '; e += n - 1; continue; }
             if (auto t = skipToken(e); t != e) {
                 if (x == '"' || x == '\'') args.back() += s_.substr(e, t - e);
                 e = t - 1;
@@ -201,13 +213,7 @@ private:
         if (suite) { suites_.push_back(args[0]); return; }
 
         // A test has a body. Without one it is a call or a declaration.
-        std::size_t b = i_;
-        while (b < s_.size()) {
-            if (std::isspace(static_cast<unsigned char>(s_[b]))) { ++b; continue; }
-            if (auto t = skipToken(b); t != b && s_[b] == '/') { b = t; continue; }
-            break;
-        }
-        if (at(b) != '{') return;
+        if (at(skipBlank(i_)) != '{') return;
 
         SourceTest t;
         t.file = file_;
