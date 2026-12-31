@@ -11,6 +11,12 @@
 #include <set>
 #include <thread>
 
+#ifdef _WIN32
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
+
 #include "buildsystem.h"
 #include "json.h"
 #include "record.h"
@@ -1178,6 +1184,60 @@ TEST_P(OneGenerator, OverwritesNothingButItsOwnFiles) {
     EXPECT_EQ(exit({"record", "--build", "b", "-o", "out.json"}), 2) << "a report is no record";
 }
 
+// Every file and directory with its time and text.
+using Contents = std::map<std::string, std::string>;
+static Contents contents(const fs::path& dir) {
+    Contents v;
+    for (const auto& e : fs::recursive_directory_iterator(dir)) {
+        const auto name = e.path().lexically_relative(dir).generic_string();
+        v[name] = e.is_directory() ? "directory" : std::to_string(e.last_write_time().time_since_epoch().count()) + " " + textHash(readFile(e.path()));
+    }
+    return v;
+}
+
+TEST_P(OneGenerator, ChangesNothingButItsOutput) {
+    cmakeLists("file(GLOB files CONFIGURE_DEPENDS *.cpp)\nadd_executable(t ${files})\ntarget_link_libraries(t GTest::gtest_main)\ngtest_discover_tests(t)\nadd_test(NAME again COMMAND t WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})\n");
+    write("t.cpp", gtest("TEST(A, One) {}\n"));
+    std::vector<std::string> options;
+#if !defined(_WIN32) && !defined(__APPLE__)
+    options = {"-DCMAKE_CXX_FLAGS=--coverage"};  // such a program leaves files behind when it ends
+#endif
+    ASSERT_TRUE(configure("b", options) && make());
+    const Contents before = contents(dir.path());
+    ASSERT_EQ(record(), 0);
+    ASSERT_EQ(report(), 0) << text;
+    Contents after = contents(dir.path());
+    EXPECT_EQ(after.erase("b.json") + after.erase("out.json"), 2u);
+    EXPECT_EQ(after, before);
+}
+
+TEST_P(OneGenerator, DirectoriesOnTheCommandLineAreChecked) {
+    cmakeLists("add_executable(t t.cpp)\ntarget_link_libraries(t GTest::gtest_main)\nadd_test(NAME t COMMAND t)\n");
+    write("t.cpp", gtest("TEST(A, One) {}\n"));
+    write("old/x_test.cpp", gtest("TEST(Old, One) {}\n"));
+    ASSERT_TRUE(configure() && make());
+    ASSERT_EQ(record("b", {"--exclude", (dir.path() / "src/old").string()}), 0);
+    EXPECT_NE(said.find("recorded 1 tests"), said.npos) << said;
+    EXPECT_EQ(said.find("note:"), said.npos) << said;
+    ASSERT_EQ(record("b", {"--exclude", "odl"}), 0);
+    EXPECT_NE(said.find("recorded 2 tests"), said.npos) << said;
+    EXPECT_NE(said.find("--exclude odl names no directory in "), said.npos) << said;
+    ASSERT_EQ(record("b", {"--source", "src/old"}), 0);
+    EXPECT_NE(said.find("--source is below "), said.npos) << said;
+}
+
+// "ctest -C Release" also starts what add_test() has for that configuration only, whatever the generator.
+TEST_P(OneGenerator, AConfigurationIsPassedToCTest) {
+    if (several()) GTEST_SKIP() << "it has no other configuration here";
+    cmakeLists("add_executable(t t.cpp)\ntarget_link_libraries(t GTest::gtest_main)\nadd_test(NAME t CONFIGURATIONS Nightly COMMAND t)\nadd_test(NAME other COMMAND ${CMAKE_COMMAND} -E true)\n");
+    write("t.cpp", gtest("TEST(A, One) {}\n"));
+    ASSERT_TRUE(configure() && make());
+    ASSERT_EQ(record(), 0);
+    EXPECT_EQ(report(), 1);
+    ASSERT_EQ(record("b", {"--config", "Nightly"}), 0);
+    EXPECT_EQ(report(), 0) << text;
+}
+
 #ifdef RSNR_HAVE_CATCH2
 // The program may be named in another word, or in the beginning of another name.
 TEST_P(OneGenerator, FindsTheProgramInACommandThatNamesItTwice) {
@@ -1253,7 +1313,7 @@ TEST_P(OneGenerator, LeavesTheLogOfTheLastTestRunAlone) {
     write("t.cpp", gtest("TEST(A, One) {}\n"));
     ASSERT_TRUE(configure() && make());
     ASSERT_EQ(record(), 0);
-    EXPECT_FALSE(fs::exists(dir.path() / "b/Testing/Temporary/LastTest.log"));
+    EXPECT_FALSE(fs::exists(dir.path() / "b/Testing"));
     dir.write("b/Testing/Temporary/LastTest.log", "what failed\n");
     ASSERT_EQ(record(), 0);
     EXPECT_EQ(readFile(dir.path() / "b/Testing/Temporary/LastTest.log"), "what failed\n");
@@ -1282,15 +1342,84 @@ TEST_P(OneGenerator, ATimeoutIsANumberOfSeconds) {
 }
 
 #ifndef _WIN32
-// On Windows the job object does it.
-TEST_P(OneGenerator, AnInterruptStopsTheTestProgramToo) {
+// While a test program runs, and while ctest does.
+TEST_P(OneGenerator, AnInterruptLeavesNothingBehind) {
     cmakeLists("add_executable(t t.cpp)\ntarget_link_libraries(t GTest::gtest)\nadd_test(NAME t COMMAND t)\n");
     write("t.cpp", gtest("#include <fstream>\n#include <unistd.h>\nTEST(A, One) {}\nint main() { std::ofstream(\"pid\") << getpid() << std::endl; sleep(60); }\n"));
     ASSERT_TRUE(configure() && make());
-    const std::string pid = (dir.path() / "b/pid").string();
-    const auto r = run({"sh", "-c", "\"$0\" record --build b -o r.json & while [ ! -s \"$1\" ]; do sleep 0.1; done; kill -TERM $!; wait $!; sleep 0.5; ps -o stat= -p $(cat \"$1\") | grep -v Z; kill -9 $(cat \"$1\") 2> /dev/null", RSNR_PROGRAM, pid}, dir.path(), std::chrono::seconds(50));
-    EXPECT_FALSE(r.timedOut);
-    EXPECT_EQ(r.out, "");
+    const std::string pid = (dir.path() / "b/pid").string(), log = "1/1 Testing: t\n";
+    fs::create_directory(dir.path() / "tmp");
+    dir.write("b/Testing/Temporary/LastTest.log", log);
+    const std::string list = readFile(dir.path() / "b/CTestTestfile.cmake");
+    for (const std::string signal : {"TERM", "HUP", "in ctest"}) {
+        const bool inCTest = signal == "in ctest";
+        if (inCTest) dir.write("b/CTestTestfile.cmake", "file(WRITE \"" + pid + "\" 0)\nexecute_process(COMMAND sleep 60)\n" + list);
+        fs::remove(pid);
+        const auto r = run({"sh", "-c", "TMPDIR=$PWD/tmp \"$0\" record --build b -o r.json & while [ ! -s \"$1\" ]; do sleep 0.1; done; kill -$2 $!; wait $!; echo code $?; sleep 0.5; p=$(cat \"$1\"); "
+                                        "[ $p = 0 ] || ps -o stat= -p $p | grep -v Z; [ $p = 0 ] || kill -9 $p 2> /dev/null; ls tmp", RSNR_PROGRAM, pid, inCTest ? "TERM" : signal},
+                           dir.path(), std::chrono::seconds(30));
+        EXPECT_FALSE(r.timedOut) << signal;
+        EXPECT_EQ(r.out, signal == "HUP" ? "code 129\n" : "code 143\n") << signal;
+        EXPECT_FALSE(fs::exists(dir.path() / "r.json"));
+        EXPECT_EQ(readFile(dir.path() / "b/Testing/Temporary/LastTest.log"), log) << signal;
+        EXPECT_FALSE(fs::exists(dir.path() / "b/Testing/Temporary/LastTest.log.rsneverran")) << signal;
+        EXPECT_FALSE(fs::exists(dir.path() / "b/Testing/Temporary/LastTest.log.tmp")) << signal;
+    }
+}
+
+TEST_P(OneGenerator, WhatATestProgramStartsEndsWithIt) {
+    cmakeLists("add_executable(t t.cpp)\ntarget_link_libraries(t GTest::gtest_main)\nadd_test(NAME t COMMAND t)\n");
+    for (const std::string output : {"close(1); close(2); ", ""}) {
+        write("t.cpp", gtest("#include <fstream>\n#include <unistd.h>\nTEST(A, One) {}\nstruct S { S() { if (const auto p = fork()) { std::ofstream(\"pid\") << p << std::endl; } else { " + output + "sleep(60); _exit(0); } } } s;\n"));
+        ASSERT_TRUE(configure() && make());
+        const auto before = std::chrono::steady_clock::now();
+        ASSERT_EQ(record(), 0);
+        EXPECT_LT(std::chrono::steady_clock::now() - before, std::chrono::seconds(30));
+        const auto r = run({"sh", "-c", "sleep 0.2; ps -o stat= -p $(cat b/pid) | grep -v Z; true"}, dir.path());
+        EXPECT_EQ(r.out, "");
+        EXPECT_EQ(report(), 0) << text;
+    }
+}
+
+TEST_P(OneGenerator, AClosedStandardOutputDoesNotEndUpInTheRecord) {
+    cmakeLists("add_executable(t t.cpp)\ntarget_link_libraries(t GTest::gtest_main)\nadd_test(NAME t COMMAND t)\n");
+    write("t.cpp", gtest("TEST(A, One) {}\n"));
+    ASSERT_TRUE(configure() && make());
+    run({"sh", "-c", "exec \"$0\" record --build b -o b.json <&- >&- 2>&-", RSNR_PROGRAM}, dir.path());
+    EXPECT_EQ(report(), 0) << text;
+}
+#else
+TEST_P(OneGenerator, AnInterruptLeavesNothingBehind) {
+    cmakeLists("add_executable(t t.cpp)\ntarget_link_libraries(t GTest::gtest)\nadd_test(NAME t COMMAND t)\n");
+    write("t.cpp", gtest("#include <chrono>\n#include <fstream>\n#include <thread>\nTEST(A, One) {}\nint main() { { std::ofstream(\"started\") << 1; } std::this_thread::sleep_for(std::chrono::seconds(60)); }\n"));
+    ASSERT_TRUE(configure() && make());
+    const fs::path tmp = dir.path() / "tmp", started = (dir.path() / "b" / program("t")).parent_path() / "started";
+    fs::create_directory(tmp);
+    const std::string before = std::getenv("TMP") ? std::getenv("TMP") : "";
+    _putenv_s("TMP", tmp.string().c_str());
+    // run() gives a program a console of its own, which no event from here reaches.
+    std::string line = "\"" RSNR_PROGRAM "\" record --build b -o r.json";
+    STARTUPINFOA si{};
+    si.cb = sizeof si;
+    PROCESS_INFORMATION pi{};
+    const BOOL ok = CreateProcessA(nullptr, line.data(), nullptr, nullptr, FALSE, CREATE_NEW_PROCESS_GROUP, nullptr, dir.path().string().c_str(), &si, &pi);
+    _putenv_s("TMP", before.c_str());
+    ASSERT_TRUE(ok);
+    for (int i = 0; i < 300 && !fs::exists(started); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    EXPECT_TRUE(fs::exists(started));
+    EXPECT_FALSE(fs::is_empty(tmp));
+    const BOOL sent = GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, pi.dwProcessId);
+    const DWORD waited = WaitForSingleObject(pi.hProcess, sent ? 20000 : 0);
+    DWORD code = 0;
+    GetExitCodeProcess(pi.hProcess, &code);
+    if (waited != WAIT_OBJECT_0) TerminateProcess(pi.hProcess, 1);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    if (!sent) GTEST_SKIP() << "there is no console here";
+    EXPECT_EQ(waited, WAIT_OBJECT_0);
+    EXPECT_EQ(code, 0xC000013A);
+    EXPECT_TRUE(fs::is_empty(tmp));
+    EXPECT_FALSE(fs::exists(dir.path() / "r.json"));
 }
 #endif
 
@@ -1660,7 +1789,8 @@ TEST_P(OneGenerator, DoctestFiltersMeanWhatItDoesWithThem) {
              {"--test-case-exclude=a*"}, {"-sf=*t.cpp"}, {"--source-file=*none*"}, {"-sfe=*t.cpp"}, {"--source-file-exclude=*t.cpp"}, {"--test-suite=s"}, {"--test-suite-exclude=s"}, {"-tc=A ONE", "--case-sensitive"},
              {"--no-skip"}, {"--order-by=name", "-l=2"}, {"-ob=rand", "-rs=3", "-l=2"}, {"--order-by=rand", "--rand-seed=5", "-f=4"}, {"--list-test-cases"}, {"-lts"}, {"--list-reporters"},
              {"-nr=0"}, {"-nr=off"}, {"-nr=no"}, {"-nr=1"}, {"-nr=yes"}, {"-tc=a one\\"}, {"-tc=a\\ one"}, {"-tc=b\\, c,a one"}, {"-tc=,"}, {"-tc=b\\, d"},
-             {"-ts=s", "-tc=a one"}, {"-tce=a*", "-tc=a one"}, {"-ns", "-tc=off"}, {"--dt-list-reporters"}, {"-list-reporters"}, {"-list-test-cases"}, {"--dt-list-test-cases"}})
+             {"-ts=s", "-tc=a one"}, {"-tce=a*", "-tc=a one"}, {"-ns", "-tc=off"}, {"--dt-list-reporters"}, {"-list-reporters"}, {"-list-test-cases"}, {"--dt-list-test-cases"},
+             {"-ltc=1"}, {"--list-test-cases=0", "-tc=a one"}, {"-lts=1"}, {"--list-tests"}})
         compare(args);
     recorded("t", {"-tc=no such test"});
     EXPECT_EQ(report(), 1);
@@ -1905,7 +2035,8 @@ BOOST_AUTO_TEST_SUITE_END()
              {"-t", "s/one/x"}, {"-t", "top*"}, {"-t", "*op"}, {"-t", "*o*"}, {"-t", "t*p"}, {"-t", "*/one"}, {"-t", "s/*"}, {"-t", "top,top2"}, {"-t", "s/one,in"}, {"-t", "top,s/one"},
              {"-t", "top:s/one"}, {"-t", "top:"}, {"-t", "top", "-t", "t*p"}, {"-t", "top", "--run_test=s"}, {"-t", "off"}, {"-t", "d"}, {"-t", "s/off"}, {"-t", "waits"}, {"-t", "waits_too"},
              {"-t", "after"}, {"-t", "after/one"}, {"-t", "last"}, {"-t", "*"}, {"-t", "s*"}, {"-t", "s,z"}, {"-t", "z", "-t", "s"}, {"-t", "s", "-t", "z"}, {"-t", "z"}, {"-t", "/"}, {"-t", "//"}, {"-t", "*/*"}, {"-t", "*,"}, {"-t", "**"}, {"-t", "**/*"}, {"--", "-t", "top"}, {"-t", "top", "--", "s"}, {"--log_level=error", "-t", "top"},
-             {"--list_content"}, {"--list_content=DOT", "-t", "top"}, {"--list_labels"}, {"--help"}, {"--help=run_test"}, {"--version"}, {"-?"}, {"--build_info"}})
+             {"--list_content"}, {"--list_content=DOT", "-t", "top"}, {"--list_labels"}, {"--help"}, {"--help=run_test"}, {"--version"}, {"-?"}, {"--build_info"},
+             {"--he"}, {"--v"}, {"--ver", "-t", "top"}, {"--list_l"}, {"--list_c=HRF"}, {"--list_labels=no"}, {"--list_l=0", "-t", "top"}, {"--", "--help"}})
         compare(args);
     const Environment env{{"BOOST_TEST_RUN_FILTERS", "top"}};
     EXPECT_EQ(recorded("t", {}, "ENVIRONMENT BOOST_TEST_RUN_FILTERS=top"), ran("t", {}, env));
