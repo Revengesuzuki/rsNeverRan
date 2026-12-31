@@ -59,13 +59,14 @@ protected:
         const auto r = run(a, dir.path(), std::chrono::seconds(300), {}, true);
         std::cout << r.out;
         said = r.out;
-        said.erase(std::remove(said.begin(), said.end(), '\r'), said.end());
+        std::erase(said, '\r');
         return r.code;
     }
     int report(std::vector<std::string> args = {"b.json"}) {
         args.insert(args.begin(), {RSNR_PROGRAM, "report", "--source", "src", "--json", "out.json"});
         const auto r = run(args, dir.path());
         text = r.out;
+        std::erase(text, '\r');
         causes.clear();
         if (r.code == 2 && r.out.empty()) return 2;
         const Json j = Json::parse(readFile(dir.path() / "out.json"));
@@ -1158,7 +1159,7 @@ TEST_P(OneGenerator, GoogleTestFiltersMeanWhatItDoesWithThem) {
     EXPECT_NE(text.find("CTest starts it with --gtest_filter, which its GoogleTest does not understand. It shows its help, runs no test and calls that a pass"), text.npos) << text;
     for (const std::string empty : {"ENVIRONMENT GTEST_FILTER=", "ENVIRONMENT_MODIFICATION GTEST_FILTER=set:"}) {
         const Names v = recorded("t", {}, empty);
-        EXPECT_EQ(v, ranByCTest()) << empty;  // Windows has no empty variables
+        EXPECT_EQ(v, ranByCTest()) << empty;
     }
     EXPECT_EQ(recorded("t", {}, "ENVIRONMENT GTEST_FILTER=A.One"), Names{"A.One"});
     EXPECT_EQ(report(), 1);
