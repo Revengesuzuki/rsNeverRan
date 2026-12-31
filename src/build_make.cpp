@@ -30,7 +30,7 @@ std::vector<Rule> readRules(const std::string& text) {
             if (any) rules[at].recipe += l + "\n";
             continue;
         }
-        if (l.empty() || l[0] == '#' || l[0] == '.') continue;
+        if (l.empty() || l[0] == '#') continue;
         std::size_t c = 0;  // the colon after the target, not the one of a drive
         while ((c = l.find(':', c)) != l.npos && c + 1 < l.size() && l[c + 1] != ' ') ++c;
         if (c == l.npos) continue;

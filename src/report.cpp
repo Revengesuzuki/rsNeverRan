@@ -68,7 +68,8 @@ std::vector<Allow> readAllowFile(const fs::path& p) {
     if (startsWith(text, "\xEF\xBB\xBF")) text.erase(0, 3);
     for (const auto& l : splitLines(text)) {
         ++n;
-        const std::string t = trim(l);
+        std::string t = trim(l);
+        std::replace(t.begin(), t.end(), '\t', ' ');
         if (t.empty() || t[0] == '#') continue;
         const auto h = t.find(" #");
         if (h == t.npos || trim(std::string_view(t).substr(h + 2)).empty()) throw CannotCheck(p.string() + ":" + std::to_string(n) + " has no reason; write one after #");
@@ -236,10 +237,9 @@ Report makeReport(const ReportOptions& options) {
         for (const auto& t : records[i].tests) {
             const Key key{t.file, t.line, inLine[{t.file, t.line}]++};
             auto [it, isNew] = best.emplace(key, t);
-            // A framework known in one build is known in all of them.
-            const Framework f = it->second.framework == Framework::Unknown ? t.framework : it->second.framework;
-            if (isNew || t.state < it->second.state || (it->second.framework == Framework::Unknown && f != Framework::Unknown)) { it->second = t; furthest[key] = out.jobs[i]; }
-            it->second.framework = f;
+            // A build that does not know the framework says nothing if another one knows it.
+            const bool known = supported(t.framework), before = supported(it->second.framework);
+            if (isNew || known > before || (known == before && t.state < it->second.state)) { it->second = t; furthest[key] = out.jobs[i]; }
         }
     }
 
@@ -251,8 +251,9 @@ Report makeReport(const ReportOptions& options) {
         ++out.inSource;
         out.anyCompiled |= t.state < State::NotBuilt;
         if (t.state == State::Runs) { ++out.seen; continue; }
-        auto rule = std::find_if(allow.begin(), allow.end(), [&](const Allow& a) { return wildcardMatch(a.file, t.file) && wildcardMatch(a.name, t.name); });
-        if (rule != allow.end()) { rule->used = true; ++out.allowed; continue; }
+        bool allowed = false;
+        for (auto& a : allow) if (wildcardMatch(a.file, t.file) && wildcardMatch(a.name, t.name)) allowed = a.used = true;
+        if (allowed) { ++out.allowed; continue; }
 
         Entry e;
         e.test = t;

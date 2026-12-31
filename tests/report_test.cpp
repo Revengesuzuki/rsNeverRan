@@ -52,6 +52,23 @@ TEST_F(Merge, KeepsTheBuildThatGotFurthest) {
     EXPECT_EQ(r.exitCode(), 1);
 }
 
+TEST_F(Merge, TheOrderOfTheRecordsDoesNotMatter) {
+    const auto known = record("known", State::NotBuilt);
+    Json j = Json::parse(readFile(known));
+    Json test = j["tests"].items()[0], tests = Json::array();
+    test.set("framework", "unknown framework");
+    test.set("state", "unclear");
+    tests.push(test);
+    j.set("tests", tests);
+    dir.write("unknown.json", j.dump());
+    for (const auto& records : {std::vector<fs::path>{known, dir.path() / "unknown.json"}, {dir.path() / "unknown.json", known}}) {
+        const auto r = report(records);
+        ASSERT_EQ(r.entries.size(), 1u);
+        EXPECT_EQ(r.entries[0].cause, Cause::NotBuilt);
+        EXPECT_EQ(r.entries[0].why, "why (known)");
+    }
+}
+
 TEST_F(Merge, GuardedTestsFailOnlyWhenStrict) {
     source += "TEST(A, C) {}\n";
     dir.write("t.cpp", source);
@@ -117,6 +134,14 @@ TEST_F(Merge, AllowFileNeedsReasonsAndReportsStaleLines) {
     EXPECT_NE(r.notes[0].find("allow:3"), std::string::npos);
     dir.write("allow", "t.cpp\n");
     EXPECT_THROW(report({rec}, false, dir.path() / "allow"), CannotCheck);
+}
+
+TEST_F(Merge, EveryLineThatFitsATestIsInUse) {
+    const auto rec = record("linux", State::NotCompiled);
+    dir.write("allow", "*.cpp  # all\nt.cpp A.B  # this one\nt.cpp\t# with a tab\nt.cpp\tA.B\t# with two\n");
+    const auto r = report({rec}, false, dir.path() / "allow");
+    EXPECT_EQ(r.allowed, 1u);
+    EXPECT_EQ(r.notes, std::vector<std::string>{});
 }
 
 TEST_F(Merge, AnAllowFileMayStartWithAByteOrderMark) {
@@ -579,6 +604,19 @@ TEST(BuildFiles, APartOfAFileNameMayBePutTogetherToo) {
 TEST(BuildFiles, OnlyTheFirstArgumentIsTheDirectory) {
     using V = std::vector<std::string>;
     EXPECT_EQ(directoriesAddedBy("add_subdirectory(a/b/ ${OUT}/c)\nsubdirs(d e/f\n  ${G})\n# add_subdirectory(no)\ninclude(${X}/cmakelists.txt)\ninclude(${X}/y.cmake)\nadd_subdirectory(${Y_ROOT})\nadd_subdirectory()\n"), (V{"b", "d", "f", "*", "*"}));
+}
+
+TEST(BuildFiles, KnowsNamesWithUnusualCharacters) {
+    TempDir dir;
+    dir.write("CMakeLists.txt", "if(X)\n  add_executable(t \"a b_test.cpp\" gr\xC3\xBC\xC3\x9F_test.cpp \"q(1).cpp\" c\\$d_test.cpp)\n  add_subdirectory(\"my tests\")\n  add_subdirectory(\"((\")\nendif()\n# old name_test.cpp\n");
+    dir.write("my tests/CMakeLists.txt", "add_executable(u x_test.cpp)\n");
+    dir.write("((/CMakeLists.txt", "add_executable(v y_test.cpp)\n");
+    dir.write("your tests/CMakeLists.txt", "add_executable(w z_test.cpp)\n");
+    const BuildFiles b(dir.path(), {}, {"CMakeLists.txt"});
+    for (const std::string f : {"a b_test.cpp", "gr\xC3\xBC\xC3\x9F_test.cpp", "q(1).cpp", "c$d_test.cpp", "my tests/x_test.cpp", "((/y_test.cpp"}) EXPECT_EQ(b.find(f).kind, Mention::Kind::Conditional) << f;
+    EXPECT_EQ(b.find("old name_test.cpp").kind, Mention::Kind::Commented);
+    EXPECT_EQ(b.find("c b_test.cpp").kind, Mention::Kind::Nowhere);
+    EXPECT_EQ(b.find("q(2).cpp").kind, Mention::Kind::Nowhere);
 }
 
 TEST(BuildFiles, NoticesCommentedOutFiles) {

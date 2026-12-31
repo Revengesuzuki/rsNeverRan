@@ -8,6 +8,7 @@
 #include <iterator>
 #include <optional>
 #include <set>
+#include <sstream>
 #include <tuple>
 
 #include "buildfiles.h"
@@ -102,7 +103,8 @@ std::vector<std::string> directoriesOf(const std::string& file) {
 }
 
 // One entry of CTest's ENVIRONMENT_MODIFICATION, "NAME=operation:value".
-void modify(Environment& env, const std::string& entry) {
+// before: what ENVIRONMENT says.
+void modify(Environment& env, const std::string& entry, const Environment& before = {}) {
 #ifdef _WIN32
     const std::string sep = ";";
 #else
@@ -117,6 +119,11 @@ void modify(Environment& env, const std::string& entry) {
     const std::string old = now.value_or("");
     if (op == "set") now = value;
     else if (op == "unset") now.reset();
+    else if (op == "reset") {
+        now.reset();
+        if (const char* v = std::getenv(name.c_str())) now = v;
+        for (const auto& [k, v] : before) if (k == name) now = v;
+    }
     else if (op == "string_append") now = old + value;
     else if (op == "string_prepend") now = value + old;
     else if (op == "path_list_append") now = old.empty() ? value : old + sep + value;
@@ -127,13 +134,75 @@ void modify(Environment& env, const std::string& entry) {
     env.emplace_back(name, now);
 }
 
+// "env A=1 --unset=B prog" and "cmake -E env ... prog": the changes before word number end.
+void readWrappers(const std::vector<std::string>& words, std::size_t end, Environment& env) {
+    for (std::size_t i = 0; i < end; ++i) {
+        const std::string own = fs::path(slashes(words[i])).stem().string();
+        const bool cmake = own == "cmake" && i + 2 < end && words[i + 1] == "-E" && words[i + 2] == "env";
+        if (!cmake && own != "env") continue;
+        for (i += cmake ? 3 : 1; i < end; ++i) {
+            const std::string& w = words[i];
+            const auto eq = w.find('=');
+            if (startsWith(w, "--unset=")) env.emplace_back(w.substr(8), std::nullopt);
+            else if (cmake && w == "--modify" && i + 1 < end) modify(env, words[++i]);
+            else if (!cmake && (w == "-u" || w == "--unset") && i + 1 < end) env.emplace_back(words[++i], std::nullopt);
+            else if (!cmake && (w == "-C" || w == "--chdir")) ++i;
+            else if (startsWith(w, "-")) continue;
+            else if (eq != w.npos && eq > 0) env.emplace_back(w.substr(0, eq), w.substr(eq + 1));
+            else break;
+        }
+        --i;  // this word may be a wrapper too
+    }
+}
+
+// The commands in a script for a shell, as words. "" stands for a word that only the shell knows.
+std::vector<std::vector<std::string>> shellCommands(const std::string& s) {
+    std::vector<std::vector<std::string>> all(1);
+    std::string word;
+    bool any = false, unknown = false, file = false;  // the word: is there one, has it a variable, is it that of a redirection
+    auto endWord = [&] {
+        if (any && !file) all.back().push_back(unknown ? "" : word);
+        if (any) file = false;
+        word.clear();
+        any = unknown = false;
+    };
+    char quote = 0;
+    for (std::size_t i = 0; i < s.size(); ++i) {
+        const char c = s[i];
+        if (c == quote) { quote = 0; continue; }
+        if (quote != '\'' && (c == '$' || c == '`')) unknown = any = true;
+        if (quote) {
+            if (quote == '"' && c == '\\' && i + 1 < s.size() && std::string_view("\"\\$`").find(s[i + 1]) != std::string_view::npos) word += s[++i];
+            else word += c;
+        } else if (c == '"' || c == '\'') { quote = c; any = true; }
+        else if (c == '\\' && i + 1 < s.size()) { if (s[++i] != '\n') { word += s[i]; any = true; } }
+        else if (c == ' ' || c == '\t' || c == '\r') endWord();
+        else if (c == '>' || c == '<') {  // 2> file, >> file, 2>&1
+            if (word.find_first_not_of("0123456789") == word.npos) { word.clear(); any = false; }
+            endWord();
+            while (i + 1 < s.size() && std::string_view("<>&").find(s[i + 1]) != std::string_view::npos) ++i;
+            file = true;
+        } else if (std::string_view("&|;()\n").find(c) != std::string_view::npos) {
+            endWord();
+            file = false;
+            if (!all.back().empty()) all.emplace_back();
+        } else { word += c; any = true; }
+    }
+    endWord();
+    return all;
+}
+
 // ctest empties the log of the last test run, even if it only lists the tests.
 class KeptLog {
 public:
     explicit KeptLog(const fs::path& build) : log_(build / "Testing/Temporary/LastTest.log"), aside_(build / "Testing/Temporary/LastTest.log.rsneverran") {
         std::error_code ec;
         there_ = fs::exists(log_, ec);
-        if (there_) fs::rename(log_, aside_, ec);
+        // An earlier call may have been stopped before it could put the log back. Then this one is only that of a list.
+        const bool left = fs::exists(aside_, ec) && (!there_ || readFile(log_).find(" Testing: ") == std::string::npos);
+        ec.clear();
+        if (there_ && !left) fs::rename(log_, aside_, ec);
+        there_ |= left;
         if (ec) throw CannotCheck("cannot put " + log_.string() + " aside: " + ec.message());
     }
     ~KeptLog() {
@@ -207,7 +276,12 @@ private:
             if (const auto e = path.find(".dir/"); e != path.npos)  // some/dir/CMakeFiles/NAME.dir/file.o
                 targets_.insert(path.substr(0, e).substr(path.substr(0, e).rfind('/') + 1));
             if (!made.built) {
-                for (const auto& f : made.inputs) if (auto rel = insideTree(f); !rel.empty()) notBuilt_.emplace(rel, path);
+                for (const auto& f : made.inputs) {
+                    if (auto rel = insideTree(f); !rel.empty()) notBuilt_.emplace(rel, path);
+                    // A unity file stands for the sources it includes.
+                    if (std::error_code ec; f.find("/Unity/unity_") != f.npos && fs::is_regular_file(build_ / f, ec))
+                        for (const auto& i : scanText(f, readFile(build_ / f)).includes) if (auto rel = insideTree(i); !rel.empty()) notBuilt_.emplace(rel, path);
+                }
                 continue;
             }
             Object& o = objects[path];
@@ -408,8 +482,9 @@ private:
                     for (const auto& e : p["value"].items())
                         if (const auto eq = e.string().find('='); eq != std::string::npos) c.env.emplace_back(e.string().substr(0, eq), e.string().substr(eq + 1));
             }
+            const Environment before = c.env;
             for (const auto& p : t["properties"].items())
-                if (p["name"].string() == "ENVIRONMENT_MODIFICATION") for (const auto& e : p["value"].items()) modify(c.env, e.string());
+                if (p["name"].string() == "ENVIRONMENT_MODIFICATION") for (const auto& e : p["value"].items()) modify(c.env, e.string(), before);
             // CTest leaves the command out when the program is missing. If the program belongs to a
             // target outside "all", its tests are not built. Otherwise nobody knows what is missing.
             if (c.command.empty() && !c.disabled && !startsOptionalTarget(dir, t["name"].string())) unfinished("CTest cannot find the program for its test " + t["name"].string());
@@ -437,23 +512,67 @@ private:
     // Did the project call enable_testing()? Then an empty list is no plan but a question.
     bool usesTesting() const { return !testDirs_.empty(); }
 
-    // Position of the binary in a CTest command, wrappers included.
-    static std::optional<std::size_t> findBinary(const CTestEntry& c, const std::string& full) {
-        for (std::size_t i = 0; i < c.command.size(); ++i) {
-            if (foldCase(slashes(c.command[i])) == full) return i;
+    // Position of the program in a command, wrappers included. here: where the command starts.
+    static std::optional<std::size_t> findBinary(const std::vector<std::string>& words, fs::path here, const std::string& full) {
+        for (std::size_t i = 0; i < words.size(); ++i) {
+            if (i > 1 && (words[i - 1] == "chdir" || words[i - 1] == "-C") && !words[i].empty()) here /= words[i];
+            if (startsWith(words[i], "--chdir=")) here /= words[i].substr(8);
+            fs::path p = slashes(words[i]);
+            if (!p.has_parent_path()) continue;
+            if (p.is_relative()) p = here / p;
+            if (foldCase(p.lexically_normal().generic_string()) == full) return i;
             // A target with a VERSION is built as name-1.2 and started through a link called name.
             std::error_code ec;
-            if (fs::is_symlink(c.command[i], ec) && fs::equivalent(c.command[i], full, ec)) return i;
+            if (fs::is_symlink(p, ec) && fs::equivalent(p, full, ec)) return i;
         }
-        // Inside a word only if there is no word of its own: "valgrind --log-file=/b/t.log /b/t"
-        for (std::size_t i = 0; i < c.command.size(); ++i) {
-            const std::string word = foldCase(slashes(c.command[i]));
+        return std::nullopt;
+    }
+    // Inside a word if there is no word of its own, as in "--exe=/b/t".
+    static std::optional<std::size_t> findInside(const std::vector<std::string>& words, const std::string& full) {
+        for (std::size_t i = 0; i < words.size(); ++i) {
+            const std::string word = foldCase(slashes(words[i]));
             for (std::size_t p = 0; (p = word.find(full, p)) != word.npos; ++p) {
                 const auto after = p + full.size();
                 if (after == word.size() || !(std::isalnum(static_cast<unsigned char>(word[after])) || word[after] == '_' || word[after] == '-')) return i;
             }
         }
         return std::nullopt;
+    }
+
+    // The commands of CTest that start this program, those in scripts for a shell as entries of their own.
+    void findStarts(const std::string& path, const CTestEntry& c, std::deque<CTestEntry>& found, std::vector<std::pair<const CTestEntry*, std::size_t>>& starts) const {
+        auto add = [&](std::vector<std::string> words, std::size_t n, bool script) {
+            CTestEntry& e = found.emplace_back(c);
+            static const std::set<std::string> keywords{"{", "!", "if", "then", "elif", "else", "while", "until", "do"};
+            std::size_t i = 0;
+            while (script && i < n && keywords.count(words[i])) ++i;
+            for (; script && i < n && words[i].find('=') != std::string::npos; ++i)
+                e.env.emplace_back(words[i].substr(0, words[i].find('=')), words[i].substr(words[i].find('=') + 1));
+            readWrappers(words, n, e.env);
+            e.command = std::move(words);
+            starts.emplace_back(&e, n);
+        };
+        const std::string name = foldCase(fs::path(path).filename().string());
+        for (const fs::path& root : {build_, named_}) {
+            const std::string full = foldCase((root / path).generic_string());
+            const fs::path cwd = c.cwd.empty() ? root : fs::path(c.cwd);
+            if (const auto at = findBinary(c.command, cwd, full)) { add(c.command, *at, false); return; }
+            const auto before = found.size();
+            for (const auto& text : c.command) {
+                if (foldCase(text).find(name) == std::string::npos) continue;
+                fs::path here = cwd;
+                for (auto& words : shellCommands(slashes(text))) {
+                    if (words.size() > 1 && words[0] == "cd") here /= words.back();
+                    const auto at = findBinary(words, here, full);
+                    if (!at) continue;
+                    // Nobody knows what is in a variable. Without it, all tests count as started.
+                    if (std::find(words.begin() + static_cast<std::ptrdiff_t>(*at), words.end(), "") != words.end()) words.resize(*at + 1);
+                    add(std::move(words), *at, true);
+                }
+            }
+            if (found.size() > before) return;
+            if (const auto at = findInside(c.command, full)) { add(c.command, *at, false); return; }
+        }
     }
 
     RunResult start(const Binary& b, const CTestEntry* like, std::vector<std::string> args, bool withErrors = false) const {
@@ -468,11 +587,8 @@ private:
 
     void list(Binary& b) {
         std::vector<std::pair<const CTestEntry*, std::size_t>> starts;
-        for (const auto& c : ctest_) {
-            auto at = findBinary(c, foldCase((build_ / b.path).generic_string()));
-            if (!at) at = findBinary(c, foldCase((named_ / b.path).generic_string()));
-            if (at) starts.emplace_back(&c, *at);
-        }
+        std::deque<CTestEntry> found;
+        for (const auto& c : ctest_) findStarts(b.path, c, found, starts);
         const CTestEntry* like = starts.empty() ? nullptr : starts.front().first;
 
         auto from = [&](Framework f) { for (auto& t : b.tests) if (t.framework == Framework::Unknown) t.framework = f; };
@@ -561,9 +677,29 @@ private:
             // It stops with an error if only one is set, or the index is too high.
             if (shards.empty() || shard.empty() || g.shard < 0 || g.shard >= g.shards) g.startsNothing = true;
         }
+        // Bazel's variable is the filter if there is no other.
+        if (!g.filter) for (const auto& [k, v] : c->env) if (k == "TESTBRIDGE_TEST_ONLY") g.filter = v;
         static const std::set<std::string> switches{"break_on_failure", "catch_exceptions", "print_time", "shuffle", "throw_on_failure"}, values{"color", "death_test_style", "output", "random_seed"};
+        static constexpr const char* kPrefixes[] = {"--gtest_", "--gtest-", "-gtest_", "-gtest-", "/gtest_", "/gtest-"};
+        std::vector<std::string> args;
+        std::set<std::size_t> fromFile;
         for (std::size_t i = at + 1; i < c->command.size(); ++i) {
-            const auto& a = c->command[i];
+            args.push_back(c->command[i]);
+            const std::string option = "--gtest_flagfile=";
+            if (!startsWith(args.back(), option)) continue;
+            g.startsNothing |= args.back() == option;
+            std::string text;
+            try {
+                text = readFile(fs::path(c->cwd) / args.back().substr(option.size()));
+            } catch (const CannotCheck&) { g.startsNothing = true; }  // GoogleTest stops too
+#ifdef _WIN32
+            text.erase(std::remove(text.begin(), text.end(), '\r'), text.end());
+#endif
+            std::istringstream lines(text);
+            for (std::string l; std::getline(lines, l); args.push_back(l)) fromFile.insert(args.size());
+        }
+        for (std::size_t i = 0; i < args.size(); ++i) {
+            const auto& a = args[i];
             const auto eq = a.find('=');
             const std::string key = a.substr(0, eq), value = eq == a.npos ? "" : a.substr(eq + 1);
             const bool yes = value.empty() || std::string_view("0fF").find(value[0]) == std::string_view::npos;
@@ -571,11 +707,11 @@ private:
             else if (key == "--gtest_also_run_disabled_tests") g.alsoOff = yes;
             else if (key == "--gtest_list_tests") lists = yes;
             else if (key == "--gtest_repeat" && eq != a.npos) never = value == "0";
-            else {
+            else if (!fromFile.count(i)) {  // the program is asked about a file as a whole
                 g.rest.push_back(a);
                 const std::string name = startsWith(a, "--gtest_") ? key.substr(8) : "";
                 const bool old = switches.count(name) || (values.count(name) && eq != a.npos);
-                if (a == "-h" || a == "-?" || a == "/?" || startsWith(a, "-gtest_") || startsWith(a, "/gtest_") || (startsWith(a, "--gtest_") && !old)) g.unsure.push_back(a);
+                if (a == "-h" || a == "-?" || a == "/?" || (!old && std::any_of(std::begin(kPrefixes), std::end(kPrefixes), [&](const char* p) { return startsWith(a, p); }))) g.unsure.push_back(a);
             }
         }
         g.startsNothing |= lists || never;
@@ -584,7 +720,7 @@ private:
     // GoogleTest takes an option it does not know, or one without its value, for a question.
     std::string onlyShowsHelp(const Binary& b, const CTestEntry* c, const std::vector<std::string>& options) const {
         for (const auto& o : options)
-            if (const auto r = start(b, c, {o, "--gtest_list_tests"}); r.started && !r.timedOut && r.code == 0 && r.out.find("This program contains tests written using Google Test") != r.out.npos) return o;
+            if (const auto r = start(b, c, {o, "--gtest_output=", "--gtest_list_tests"}); r.started && !r.timedOut && r.code == 0 && r.out.find("This program contains tests written using Google Test") != r.out.npos) return o;
         return "";
     }
 
@@ -721,6 +857,7 @@ private:
         static const std::set<std::string> silent{"h", "v", "version", "lr", "list-reporters"};
         std::vector<std::string> chosen;
         std::string only;
+        std::optional<bool> noRun[3];
         for (const auto& a : args) {
             std::string key = a.substr(0, a.find('='));
             key.erase(0, std::min(key.size(), key.find_first_not_of('-')));
@@ -728,7 +865,11 @@ private:
             if (a.empty() || a[0] != '-') continue;
             if (key == "ltc" || key == "list-test-cases" || key == "lts" || key == "list-test-suites") return {};
             const std::string value = a.find('=') == a.npos ? "" : lower(a.substr(a.find('=') + 1));
-            if ((key == "nr" || key == "no-run") && value != "0" && value != "false" && value != "off" && value != "no") return {};
+            if (key == "nr" || key == "no-run") {  // with a value it counts more than without, and the long name more than the short one
+                const bool yes = value == "1" || value == "true" || value == "on" || value == "yes";
+                if (a.find('=') == a.npos) noRun[2] = true;
+                else if (yes || value == "0" || value == "false" || value == "off" || value == "no") noRun[key == "nr"] = yes;
+            }
             // No test runs with these, unless the program gives them a meaning of its own.
             if (silent.count(key)) {
                 const auto r = start(b, c, {a, "--dt-list-test-cases"});
@@ -738,6 +879,7 @@ private:
             chosen.push_back(a);
             only = key == "tc" || key == "test-case" ? a.substr(std::min(a.size(), a.find('=') + 1)) : "";
         }
+        if (noRun[0].value_or(noRun[1].value_or(noRun[2].value_or(false)))) return {};
         auto start = [&](Listed& t) { if (c->disabled) t.offInCTest = true; else { t.inCTest = true; t.off = false; } };
         if (chosen.empty()) {
             for (auto& t : b.tests) if (!t.off) start(t);

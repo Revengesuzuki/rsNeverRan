@@ -1,5 +1,39 @@
 # Changes
 
+## 0.6.9 (31 December 2026)
+
+A third audit read all of the code again, and tried random projects with three generators, random CMake files, several records at once and allow files. Each of these errors has a test that failed before.
+
+Tests that never ran were called started:
+
+- A filter in a wrapper or a script was overlooked, as in `cmake -E env GTEST_FILTER=A.* prog` and `sh -c "prog --gtest_filter=A.*"`.
+- `--gtest-filter=A.*`, with a second `-` in place of the `_`, makes GoogleTest show its help and run nothing.
+- The filter in a file for `--gtest_flagfile` was not read, nor the one in `TESTBRIDGE_TEST_ONLY`.
+- `reset` in `ENVIRONMENT_MODIFICATION` was ignored.
+
+Tests were not counted at all:
+
+- with a function try block as their body, as in `TEST(A, B) try {} catch (...) {}`,
+- with an `#if` between the name and the body,
+- made with `GTEST_TEST_F`,
+- in files that end in `.CPP`, `.ixx`, `.cppm`, `.ccm`, `.cxxm`, `.c++m` or `.mpp`.
+
+Tests were judged wrongly:
+
+- A program that is started by a relative path behind a wrapper or in a script, as in `sh -c "cd sub && ./prog"`, was reported as not started by CTest.
+- A file or directory with a letter outside ASCII, a space, a parenthesis or the like in its name was called "named in no build file" or never added, although CMake names it under a condition.
+- With Makefiles, everything in a directory whose name begins with a dot could not be checked.
+- With Ninja and a directory that has a space in its name, tests in headers and unity builds were listed as not compiled although they ran. Ninja does not learn there which files the compiler read, and does not notice a changed header either. `record` does now.
+- Tests of a unity build whose target was not built were only listed, not reported.
+- If one record knew the framework of a test and another did not, the result depended on the order of the records.
+- doctest takes `--no-run=0 -nr` for "run". The record said that nothing runs.
+- A comment that begins in a `#define` after `'"'` was read as code.
+
+And smaller things:
+
+- A line in the allow file was called unused if an earlier line fits the same tests. A tab before the `#` was an error.
+- If `record` was killed while it asked CTest, the log of the last test run stayed under another name. The next call puts it back.
+
 ## 0.6.8 (31 December 2026)
 
 The first audit went on with the rest of the code, the Action and the scripts. Each of these errors has a test that failed before:

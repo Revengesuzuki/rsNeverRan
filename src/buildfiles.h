@@ -62,6 +62,7 @@ private:
     };
     std::string notAdded(const std::string& cmakeFile) const;  // why nothing reaches it, or ""
     bool reached(const std::string& cmakeFile, std::set<std::string>& seen) const;
+    bool lineNames(const Token& t, const std::string& name) const;
     bool aboutAnother(const Token& t, const std::string& sourceFile, bool full) const;
     fs::path root_;
     std::vector<Token> tokens_;

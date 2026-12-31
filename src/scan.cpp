@@ -10,7 +10,7 @@ namespace {
 
 bool identChar(char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; }
 
-const std::set<std::string, std::less<>> kGtest{"TEST", "TEST_F", "TEST_P", "GTEST_TEST", "TYPED_TEST", "TYPED_TEST_P"};
+const std::set<std::string, std::less<>> kGtest{"TEST", "TEST_F", "TEST_P", "GTEST_TEST", "GTEST_TEST_F", "TYPED_TEST", "TYPED_TEST_P"};
 
 // Macro name -> index of the test name argument.
 const std::map<std::string, int, std::less<>> kCatch{
@@ -113,6 +113,18 @@ private:
         return k;
     }
 
+    // Directives may stand before the body, and all of it may be a try block.
+    bool bodyAt(std::size_t k) const {
+        for (k = skipBlank(k); at(k) == '#'; k = skipBlank(k))
+            while (k < s_.size() && s_[k] != '\n') {
+                const auto n = continued(k);
+                const auto t = n ? k + n : skipToken(k);
+                k = t == k ? k + 1 : t;
+            }
+        if (s_.substr(k, 3) == "try" && !identChar(at(k + 3))) k = skipBlank(k + 3);
+        return at(k) == '{';
+    }
+
     void step() {
         char c = s_[i_];
         if (c == '\n') { lineStart_ = true; advance(i_ + 1); return; }
@@ -147,8 +159,7 @@ private:
             } else if (s_[k] == '/' && (at(k + 1) == '/' || at(k + 1) == '*')) {
                 k = skipToken(k);
                 text += ' ';
-            } else if (s_[k] == '"') {
-                auto e = skipToken(k);
+            } else if (auto e = skipToken(k); e != k) {
                 text += s_.substr(k, e - k);
                 k = e;
             } else text += s_[k++];
@@ -213,7 +224,7 @@ private:
         if (suite) { suites_.push_back(args[0]); return; }
 
         // A test has a body. Without one it is a call or a declaration.
-        if (at(skipBlank(i_)) != '{') return;
+        if (!bodyAt(i_)) return;
 
         SourceTest t;
         t.file = file_;
@@ -309,7 +320,7 @@ private:
 };
 
 bool cxxFile(const fs::path& p) {
-    static const std::set<std::string> ext{".cc", ".cpp", ".cxx", ".c++", ".C", ".h", ".hh", ".hpp", ".hxx", ".inc", ".inl", ".ipp", ".tpp", ".cu", ".mm"};
+    static const std::set<std::string> ext{".cc", ".cpp", ".cxx", ".c++", ".C", ".CPP", ".ixx", ".cppm", ".cxxm", ".ccm", ".c++m", ".mpp", ".h", ".hh", ".hpp", ".hxx", ".inc", ".inl", ".ipp", ".tpp", ".cu", ".mm"};
     return ext.count(p.extension().string()) > 0;
 }
 

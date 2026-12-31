@@ -34,9 +34,9 @@ An uninstantiated `TEST_P` gets no cause of its own, because GoogleTest already 
 
 | Until | Work |
 |---|---|
-| 5 Jan 2027 | Work that is already begun, and the last gaps. No new feature that takes longer than two days |
-| 14 Jan 2027 | From the 6th only audits and bug fixes. 3.0.0 comes out as soon as the gate below is passed, on the 14th at the latest |
-| 17 Jan 2027 | README compared with 3.0.0 and renewed |
+| 1 Jan 2027 | Work that is already begun, and the last gaps |
+| 4 Jan 2027 | From the 2nd only audits and bug fixes |
+| 5 Jan 2027 | 3.0.0 comes out as soon as the gate below is passed, at the latest on this day, and the README is compared with it. The gate is not lowered for the date |
 
 Goal for the field test: at least 90% of the findings checked by hand are real.
 
@@ -52,14 +52,18 @@ What each version changed is in [CHANGELOG.md](CHANGELOG.md).
 
 0.6.7 is out (31 December), with the first half of the audit below, because two of its errors could cost somebody a file or start a foreign program. Both have a test that fails with the code of 0.6.6: `OverwritesNothingButItsOwnFiles` on Linux, and `StartsNoProgramFromTheWorkingDirectory` under Wine with a planted program. With `NoDefaultCurrentDirectoryInExePath` in the environment Windows does not look in the current directory, so the test removes that variable first. An `-o` that names a JSON file of the project, such as `CMakePresets.json`, was still accepted at first. It is refused now, and that has a failing test too. The whole suite passes: 231 tests on Linux with GCC and Clang and on macOS, 292 on Windows with Visual C++ and all four generators in one run.
 
-0.6.8 brings the second half and what the second audit found. Each of its errors was shown by a failing test first, apart from the silent log of the Action, which was tried by hand with a compiler flag that breaks the build.
+0.6.8 is out (31 December), with the second half and what the second audit found. Each of its errors was shown by a failing test first, apart from the silent log of the Action, which was tried by hand with a compiler flag that breaks the build.
+
+0.6.9 brings what the third audit found, again with a failing test for each error. Two guards in `build_make.cpp` that no test had noticed have one now: a recipe line with nothing but a tab, and empty names in a list of headers.
+
+The programs that make random input for the audits are in `tests/random`, each with its call in the first lines. They run on Linux, only by hand and not in CI. A new audit should take new seeds.
 
 To run the whole suite, choose `all` and enter `.` as the name. Without the `.`, a run for `windows` leaves out the tests with Visual Studio's generator.
 
 1. Try the Visual Studio generator on other people's projects on a Windows computer. Their names must not go into Actions, and there is no such computer to use yet.
 2. Bazel, Meson and Xcode are not planned.
 3. Pass the gate for 3.0.0:
-   - Two complete audits in a row find nothing. The first one is finished (31 December). Every source file, `action.yml`, the workflows and `tests/trial.sh` were read, and broken, empty, very large and hostile input was tried with the address and undefined behaviour sanitizers. Afterwards a fuzzer changed records, sources, CMake files, dependency files and command lines about 150,000 times on Linux without a crash. The audit found errors, so it does not count as one of the two. The second audit began on the same day with another method: random input on real programs. About 6,000 random command lines for one program each of GoogleTest, Catch2, doctest and Boost.Test were compared with what the programs run. Boost.Test had two errors, the other three none. With a filter that Boost.Test refuses it ends with exit code 200 and CTest fails, but the record still calls the tests started. 62 random source files with 40 pieces each, tests between comments, strings, raw strings and `#if`, were compiled and compared with what `record` sees. That found tests that were overlooked. So the second audit does not count either, and the two clean ones are still to come. Not bounded is the time that an absurd CMake file can take, for example one with 100,000 calls of `file(GLOB)`.
+   - Two complete audits in a row find nothing. The first one is finished (31 December). Every source file, `action.yml`, the workflows and `tests/trial.sh` were read, and broken, empty, very large and hostile input was tried with the address and undefined behaviour sanitizers. Afterwards a fuzzer changed records, sources, CMake files, dependency files and command lines about 150,000 times on Linux without a crash. The audit found errors, so it does not count as one of the two. The second audit began on the same day with another method: random input on real programs. About 6,000 random command lines for one program each of GoogleTest, Catch2, doctest and Boost.Test were compared with what the programs run. Boost.Test had two errors, the other three none. With a filter that Boost.Test refuses it ends with exit code 200 and CTest fails, but the record still calls the tests started. 62 random source files with 40 pieces each, tests between comments, strings, raw strings and `#if`, were compiled and compared with what `record` sees. That found tests that were overlooked. So the second audit does not count either, and the two clean ones are still to come. The third audit (31 December) read all source files, `action.yml`, the workflows and `tests/trial.sh` again and added what had not been tried at random before: 6,000 trees of CMake files, where CMake itself says which files are used with every option off and on; 5,000 sets of one to five records with allow files, compared with a second implementation of the rules; about 450 projects, each built with Ninja, Ninja Multi-Config and Makefiles and compared with `ctest -V`; and command lines behind `env`, `cmake -E env` and `sh -c`. It found the errors of 0.6.9, so it does not count. Not bounded is the time that an absurd CMake file can take, for example one with 100,000 calls of `file(GLOB)`.
    - The tests of `main` pass on every system.
    - The released version, every command of the README and the Action are tried from a clean directory and in a separate public example.
    - No input makes it crash or damages a file.

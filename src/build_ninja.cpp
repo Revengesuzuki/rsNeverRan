@@ -34,6 +34,23 @@ public:
     std::string configuration() const override { return configuration_; }
 
     void requireFinished(const std::vector<std::string>& outputs) const override {
+        askNinja(outputs);
+        // Ninja does not notice a changed header if it never read the list of them.
+        if (outputs.empty() || ninja({"-t", "deps"}).find(": #deps 0,") == std::string::npos) return;
+        const BuildGraph g = graph();
+        const FileTimes times(dir_.path);
+        std::vector<std::string> todo = outputs;
+        std::set<std::string> seen(todo.begin(), todo.end());
+        while (!todo.empty()) {
+            const std::string at = todo.back();
+            todo.pop_back();
+            if (const auto o = g.objects.find(at); o != g.objects.end() && o->second.built) times.requireFresh("Building object ", at, o->second.reads, true);
+            if (const auto l = g.linked.find(at); l != g.linked.end())
+                for (const auto& i : l->second.inputs) if (seen.insert(i).second) todo.push_back(i);
+        }
+    }
+
+    void askNinja(const std::vector<std::string>& outputs) const {
         std::vector<std::string> args{"-n"};
         ScratchDir scratch;
         std::string manifest = manifest_;
@@ -97,6 +114,8 @@ public:
                 if (it == g.objects.end() || !fs::exists(dir_.path / it->first)) continue;
                 it->second.built = true;
                 cur = &it->second;
+                // CMake quotes the name of the list in a directory with a space, and Ninja then does not find it.
+                if (const fs::path list = dir_.path / (it->first + ".d"); startsWith(l.substr(c), ": #deps 0,") && fs::exists(list)) cur->reads = readDepfile(readFile(list));
             } else if (cur) cur->reads.push_back(trim(l));
         }
         for (auto& [o, in] : inputs(objects)) if (auto it = g.objects.find(o); it != g.objects.end()) it->second.inputs = std::move(in);

@@ -290,6 +290,44 @@ TEST_P(Project, ProgramsWithAVersionAreStartedThroughALink) {
     EXPECT_EQ(causes, (Causes{{"A.Forgotten", "not-in-ctest"}}));
 }
 
+TEST_P(Project, AUnityTargetThatWasNotBuiltIsNamed) {
+    cmakeLists("add_executable(t t.cpp)\ntarget_link_libraries(t GTest::gtest_main)\nadd_test(NAME t COMMAND t)\n"
+               "add_executable(j EXCLUDE_FROM_ALL j.cpp k.cpp)\nset_target_properties(j PROPERTIES UNITY_BUILD ON)\ntarget_link_libraries(j GTest::gtest_main)\n");
+    for (const std::string name : {"t", "j", "k"}) write(name + ".cpp", gtest("TEST(A, " + name + ") {}\n"));
+    ASSERT_TRUE(configure() && make());
+    ASSERT_EQ(record(), 0);
+    EXPECT_EQ(report(), 1) << text;
+    EXPECT_EQ(causes, (Causes{{"A.j", "target-not-built"}, {"A.k", "target-not-built"}})) << text;
+}
+
+TEST_P(Project, ADirectoryMayHaveASpace) {
+    cmakeLists("set(CMAKE_LINK_DEPENDS_USE_LINKER OFF)\nadd_subdirectory(\"my tests\")\n");
+    write("my tests/CMakeLists.txt", "add_executable(t t.cpp u.cpp)\ntarget_link_libraries(t GTest::gtest_main)\nadd_test(NAME t COMMAND t)\n"
+                                     "add_executable(j j.cpp k.cpp)\nset_target_properties(j PROPERTIES UNITY_BUILD ON)\ntarget_link_libraries(j GTest::gtest_main)\nadd_test(NAME j COMMAND j)\n");
+    write("my tests/t.cpp", gtest("#include \"more.h\"\n"));
+    for (const std::string name : {"u.cpp", "j.cpp", "k.cpp", "more.h"}) write("my tests/" + name, gtest("TEST(A, " + name.substr(0, 1) + ") {}\n"));
+    ASSERT_TRUE(configure() && make());
+    ASSERT_EQ(record(), 0);
+    EXPECT_EQ(report(), 0) << text;
+    EXPECT_EQ(seen, 4);
+    fs::last_write_time(dir.path() / "src/my tests/more.h", fs::file_time_type::clock::now() + std::chrono::seconds(5));
+    EXPECT_EQ(record(), 2) << "a header changed";
+}
+
+TEST_P(Project, ADirectoryMayBeginWithADot) {
+    cmakeLists("add_subdirectory(.tests)\n");
+    write(".tests/CMakeLists.txt", "add_library(l STATIC l.cpp)\ntarget_link_libraries(l GTest::gtest)\nadd_executable(t t.cpp)\ntarget_link_libraries(t l GTest::gtest_main)\nadd_test(NAME t COMMAND t)\n");
+    write(".tests/t.cpp", gtest("TEST(A, B) {}\n"));
+    write(".tests/l.cpp", gtest("TEST(A, Lost) {}\n"));
+    ASSERT_TRUE(configure() && make());
+    ASSERT_EQ(record(), 0);
+    EXPECT_EQ(report(), 1) << text;
+    EXPECT_EQ(causes, (Causes{{"A.Lost", "not-linked"}})) << text;
+    write(".tests/l.cpp", gtest("TEST(A, Lost) { }\n"));
+    fs::last_write_time(dir.path() / "src/.tests/l.cpp", fs::file_time_type::clock::now() + std::chrono::seconds(5));
+    EXPECT_EQ(record(), 2) << "the library is out of date";
+}
+
 TEST_P(Project, CTestFilterLeavesTestsOut) {
     cmakeLists("add_executable(t t.cpp)\ntarget_link_libraries(t GTest::gtest_main)\ngtest_discover_tests(t TEST_FILTER Fast.*)\nadd_test(NAME w COMMAND ${CMAKE_COMMAND} -E env A=1 $<TARGET_FILE:t> --gtest_filter=Wrapped.*)\n");
     write("t.cpp", gtest("TEST(Fast, A) {}\nTEST(Slow, A) {}\nTEST(Wrapped, A) {}\n"));
@@ -1121,6 +1159,49 @@ TEST_P(OneGenerator, FindsTheProgramInACommandThatNamesItTwice) {
     }
 }
 
+#ifndef _WIN32
+// Wrappers and shells hand on a filter too.
+TEST_P(OneGenerator, FiltersBehindAWrapperAreRead) {
+    cmakeLists("add_executable(t t.cpp)\ntarget_link_libraries(t GTest::gtest_main)\nadd_test(NAME t COMMAND t)\n");
+    write("t.cpp", gtest("#include <cstdio>\nTEST(A, One) { std::puts(\"RAN A.One\"); }\nTEST(A, Two) { std::puts(\"RAN A.Two\"); }\nTEST(B, One) { std::puts(\"RAN B.One\"); }\n"));
+    ASSERT_TRUE(configure() && make());
+    const std::string t = built("t"), cmake = RSNR_CMAKE, f = " --gtest_filter=";
+    dir.write("b/s/.keep", "");
+    for (const std::vector<std::string>& command : std::vector<std::vector<std::string>>{
+             {cmake, "-E", "env", "GTEST_FILTER=A.One", t}, {cmake, "-E", "env", "GTEST_FILTER=A.One", "--unset=GTEST_FILTER", t}, {cmake, "-E", "env", "GTEST_FILTER=A.One", t, "--gtest_filter=B.*"},
+             {cmake, "-E", "env", "X=1", cmake, "-E", "env", "GTEST_FILTER=A.Two", t}, {"env", "-u", "GTEST_FILTER", "GTEST_FILTER=B.*", t}, {"env", "GTEST_FILTER=B.*", "env", "-u", "GTEST_FILTER", t},
+#ifdef __linux__
+             {"env", "-C", "s", "GTEST_FILTER=B.*", t}, {"env", "timeout", "9", t, "--gtest_filter=B.*"}, {"env", "-C", "s", "../t", "--gtest_filter=B.*"}, {"sh", "-c", "GTEST_FILTER=B.* env --chdir=s ../t"},
+#endif
+             {cmake, "-E", "chdir", "s", t, "--gtest_filter=B.*"},
+             {"sh", "-c", t + f + "A.One"}, {"sh", "-c", "cd s && '" + t + "'" + f + "\"A.*\" > log 2>&1; cat log"}, {"sh", "-c", t + f + "A.One && " + t + f + "B.One"}, {"sh", "-c", "GTEST_FILTER=A.Two " + t},
+             {"sh", "-c", "GTEST_FILTER=A.Two env GTEST_FILTER=A.One " + t + " | cat"}, {"sh", "-c", "(" + t + f + "A.Two)\ntrue"}, {"sh", "-c", t + "\\\n " + f + "A.\\One"}, {"sh", "-c", "\"$0\" \"$@\"", t, "--gtest_filter=A.One"},
+             {"sh", "-c", t + " 2>/dev/null </dev/null" + f + "A.One"}, {"sh", "-c", "echo x=1 '" + t + "x'; " + t}, {"sh", "-c", "exec " + t + f + "'B.O'\"ne\""},
+             {"env", "X=1", "./t", "--gtest_filter=A.One"}, {"sh", "-c", "./t --gtest_filter=A.One"}, {"sh", "-c", "cd s; cd .. && s/../t --gtest_filter=A.One"}, {cmake, "-E", "chdir", "s", "../t", "--gtest_filter=B.*"},
+             {"sh", "-c", "if ! GTEST_FILTER=A.One " + t + "; then false; fi"}, {"sh", "-c", ": " + std::string(5000, 'x') + "; " + t + f + "A.One"}}) {
+        std::string text = "add_test(x";
+        for (const auto& a : command) text += " [==[" + a + "]==]";
+        dir.write("b/CTestTestfile.cmake", text + ")\n");
+        EXPECT_EQ(record(), 0);
+        EXPECT_EQ(recordedAsRunning(), ranByCTest()) << ::testing::PrintToString(command);
+    }
+    // What is in a variable is not known.
+    dir.write("b/CTestTestfile.cmake", "add_test(x sh -c [==[F=A.One; " + t + f + "$F]==])\n");
+    ASSERT_EQ(record(), 0);
+    EXPECT_EQ(recordedAsRunning().size(), 3u);
+}
+#endif
+
+TEST_P(OneGenerator, AResetVariableHasItsFirstValue) {
+    cmakeLists("add_executable(t t.cpp)\ntarget_link_libraries(t GTest::gtest_main)\nadd_test(NAME t COMMAND t)\n");
+    write("t.cpp", gtest("#include <cstdio>\nTEST(A, One) { std::puts(\"RAN A.One\"); }\nTEST(A, Two) { std::puts(\"RAN A.Two\"); }\n"));
+    ASSERT_TRUE(configure() && make());
+    for (const std::string start : {"", "ENVIRONMENT GTEST_FILTER=A.Two "}) {
+        recorded("t", {}, start + "ENVIRONMENT_MODIFICATION \"GTEST_FILTER=set:A.One;GTEST_FILTER=reset:\"");
+        EXPECT_EQ(recordedAsRunning(), ranByCTest()) << start;
+    }
+}
+
 // Its own main() does not pass the arguments on.
 TEST_P(OneGenerator, AProgramThatCannotListIsStartedOnce) {
     cmakeLists("add_executable(t t.cpp)\ntarget_link_libraries(t Catch2::Catch2)\nadd_test(NAME t COMMAND t)\n", "Catch2 3 REQUIRED");
@@ -1143,6 +1224,20 @@ TEST_P(OneGenerator, LeavesTheLogOfTheLastTestRunAlone) {
     dir.write("b/Testing/Temporary/LastTest.log", "what failed\n");
     ASSERT_EQ(record(), 0);
     EXPECT_EQ(readFile(dir.path() / "b/Testing/Temporary/LastTest.log"), "what failed\n");
+    // A call that was killed left it under the other name, with or without the log of a list in its place.
+    const fs::path log = dir.path() / "b/Testing/Temporary/LastTest.log", aside = log.string() + ".rsneverran";
+    for (const std::string& now : {"", "Start testing: now\nEnd testing: now\n"}) {
+        fs::rename(log, aside);
+        if (!now.empty()) writeFile(log, now);
+        ASSERT_EQ(record(), 0);
+        EXPECT_EQ(readFile(log), "what failed\n");
+        EXPECT_FALSE(fs::exists(aside));
+    }
+    // Since then the tests ran again.
+    writeFile(aside, "old\n");
+    writeFile(log, "1/1 Testing: t\n");
+    ASSERT_EQ(record(), 0);
+    EXPECT_EQ(readFile(log), "1/1 Testing: t\n");
 }
 
 TEST_P(OneGenerator, ATimeoutIsANumberOfSeconds) {
@@ -1245,15 +1340,27 @@ TEST_P(OneGenerator, GoogleTestFiltersMeanWhatItDoesWithThem) {
              {"--gtest_list_tests"}, {"--gtest_list_tests", "--gtest_filter=A.*"}, {"--help"}, {"--gtest_filter="}, {"--gtest_filter=No.Such"}, {"--gtest_filter=A.One", "--gtest_filter="}, {"--gtest_filter=:"}, {"--gtest_filter=A.One-"},
              {"--gtest_filter=A.*-A.One-A.Two"}, {"--gtest_filter=B.*", "--gtest_also_run_disabled_tests=1"}, {"--gtest_also_run_disabled_tests=0"}, {"--gtest_also_run_disabled_tests=false"}, {"--gtest_also_run_disabled_tests=no"},
              {"--gtest_list_tests=0"}, {"--gtest_list_tests=1"}, {"-h"}, {"-?"}, {"/?"}, {"--gtest_help"}, {"--gtest_brief=1"}, {"--gtest_shuffle"}, {"--no-such-option"}, {"A.One"},
-             {"--gtest_filter", "A.One"}, {"--gtest_fitler=A.One"}, {"-gtest_filter=A.One"}, {"--gtest_color=no"}, {"--gtest_color", "no"}, {"--gtest_print_time=0"}, {"--gtest_output"}, {"/gtest_filter=A.One"}, {"--gtest_filter=A.\\One"}, {"--gtest_repeat=0"}, {"--gtest_repeat=2"}})
+             {"--gtest_filter", "A.One"}, {"--gtest_fitler=A.One"}, {"-gtest_filter=A.One"}, {"--gtest_color=no"}, {"--gtest_color", "no"}, {"--gtest_print_time=0"}, {"--gtest_output"}, {"/gtest_filter=A.One"}, {"--gtest-filter=A.One"}, {"-gtest-filter=A.One"}, {"/gtest-color=no"}, {"--gtest_filter=A.\\One"}, {"--gtest_repeat=0"}, {"--gtest_repeat=2"}})
         compare(args);
     for (const Environment& env : std::vector<Environment>{
              {{"GTEST_FILTER", "A.One"}}, {{"GTEST_ALSO_RUN_DISABLED_TESTS", "1"}}, {{"GTEST_ALSO_RUN_DISABLED_TESTS", "0"}}, {{"GTEST_TOTAL_SHARDS", "2"}, {"GTEST_SHARD_INDEX", "0"}},
              {{"GTEST_TOTAL_SHARDS", "2"}, {"GTEST_SHARD_INDEX", "1"}}, {{"GTEST_TOTAL_SHARDS", "1"}, {"GTEST_SHARD_INDEX", "0"}}, {{"GTEST_TOTAL_SHARDS", "9"}, {"GTEST_SHARD_INDEX", "8"}}, {{"GTEST_SHARD_INDEX", "1"}, {"GTEST_TOTAL_SHARDS", "2"}}, {{"GTEST_TOTAL_SHARDS", "2"}}, {{"GTEST_SHARD_INDEX", "0"}}, {{"GTEST_TOTAL_SHARDS", "2"}, {"GTEST_SHARD_INDEX", "2"}}, {{"GTEST_TOTAL_SHARDS", "1"}, {"GTEST_SHARD_INDEX", "1"}},
-             {{"GTEST_LIST_TESTS", "1"}}, {{"GTEST_REPEAT", "0"}}}) {
+             {{"GTEST_LIST_TESTS", "1"}}, {{"GTEST_REPEAT", "0"}}, {{"TESTBRIDGE_TEST_ONLY", "A.One"}}, {{"GTEST_FILTER", "A.Two"}, {"TESTBRIDGE_TEST_ONLY", "A.One"}}}) {
         for (const auto& args : std::vector<std::vector<std::string>>{{}, {"--gtest_filter=*.One"}, {"--gtest_filter=A.Two"}, {"--gtest_also_run_disabled_tests"}, {"--gtest_also_run_disabled_tests=0"}})
             compare(args, env);
     }
+    // A file with options. What GoogleTest does not know in there makes it show its help.
+    const std::string file = (dir.path() / "flags").string();
+    for (const std::string text : {"--gtest_filter=A.One\n", "--gtest_filter=A.One", "\n--gtest_filter=*.One\n\n--gtest_also_run_disabled_tests\n", "A.One\n", "--gtest_fitler=A.One\n", "--gtest_list_tests\n", ""}) {
+        writeFile(file, text);
+        compare({"--gtest_flagfile=" + file});
+        compare({"--gtest_flagfile=" + file, "--gtest_filter=B.*"});
+        compare({"--gtest_filter=B.*", "--gtest_flagfile=" + file});
+    }
+#ifndef _WIN32  // it aborts, and Visual C++ asks somebody about that
+    compare({"--gtest_flagfile=" + file + ".none"});
+    compare({"--gtest_flagfile="});
+#endif
     // Notes, with at most five filters.
     const std::string note = "note: " + inNotes("t") + ": CTest starts it with ", none = "--gtest_filter=No.";
     auto notes = [&](const std::vector<std::vector<std::string>>& entries, const std::string& properties = "") {
@@ -1514,7 +1621,7 @@ TEST_P(OneGenerator, DoctestFiltersMeanWhatItDoesWithThem) {
              {"-tc=b\\, c"}, {"-tc=b, c"}, {"-tc=  Scenario: story"}, {"-tc=Scenario: story"}, {"-tc=off"}, {"-tc=off", "-ns"}, {"-ns"}, {"-ns=false"}, {"-tc="}, {"-tc"}, {"tc=a one"}, {"a one"},
              {"-tce=a*"}, {"-tc=a*", "-tce=*two"}, {"-tc=a one", "-tc=a two"}, {"-ts=s"}, {"-tse=s"}, {"-sf=*none*"}, {"-tc=A ONE", "-cs"}, {"-tc=no such test"},
              {"-f=2"}, {"--first=2", "--last=3"}, {"-l=1"}, {"-f=3", "-l=2"}, {"-l=0"}, {"-tc=a*", "-f=2"}, {"-ob=name", "-l=2"}, {"-f=9"},
-             {"-c"}, {"--count"}, {"-nr"}, {"--no-run=true"}, {"-nr=false"}, {"-v"}, {"--dt-version"}, {"-h"}, {"--help"}, {"-?"}, {"-ltc"}, {"--dt-list-test-suites"}, {"-lr"}, {"-e"}, {"-s", "-d"},
+             {"-c"}, {"--count"}, {"-nr"}, {"--no-run=0", "-nr"}, {"-nr=0", "--no-run"}, {"-nr=0", "--no-run=1"}, {"-nr=1", "--no-run=0"}, {"-nr=x"}, {"--no-run=true"}, {"-nr=false"}, {"-v"}, {"--dt-version"}, {"-h"}, {"--help"}, {"-?"}, {"-ltc"}, {"--dt-list-test-suites"}, {"-lr"}, {"-e"}, {"-s", "-d"},
              {"--test-case-exclude=a*"}, {"-sf=*t.cpp"}, {"--source-file=*none*"}, {"-sfe=*t.cpp"}, {"--source-file-exclude=*t.cpp"}, {"--test-suite=s"}, {"--test-suite-exclude=s"}, {"-tc=A ONE", "--case-sensitive"},
              {"--no-skip"}, {"--order-by=name", "-l=2"}, {"-ob=rand", "-rs=3", "-l=2"}, {"--order-by=rand", "--rand-seed=5", "-f=4"}, {"--list-test-cases"}, {"-lts"}, {"--list-reporters"},
              {"-nr=0"}, {"-nr=off"}, {"-nr=no"}, {"-nr=1"}, {"-nr=yes"}, {"-tc=a one\\"}, {"-tc=a\\ one"}, {"-tc=b\\, c,a one"}, {"-tc=,"}, {"-tc=b\\, d"},
@@ -2078,6 +2185,8 @@ TEST_F(MakefileFiles, HaveTheCommandsOfTheirSteps) {
     ASSERT_EQ(nmake.size(), 1u) << "one shell for all lines";
     EXPECT_NE(nmake[0].find("link.txt\n./t --quick\n"), std::string::npos);
     EXPECT_EQ(of("Unix Makefiles", "test"), std::vector<std::string>{});
+    target("CMakeFiles/t.dir", "", "x:\n\t\n\t@\n\t./t\n");  // a line with nothing but a tab
+    EXPECT_EQ(of("Unix Makefiles", "t"), (std::vector<std::string>{"\n", "\n", "./t\n"}));
 }
 
 TEST_F(MakefileFiles, WithoutARuleForCMakeTheInstallScriptsNameTheDirectories) {
@@ -2121,6 +2230,7 @@ TEST(Depfiles, ListWhatTheCompilerRead) {
     EXPECT_EQ(readDepfile("a.o : a.cpp"), V{"a.cpp"});
     EXPECT_EQ(readDepfile("a.o:\\\n\ta.cpp\\\r\n\ta.h"), (V{"a.cpp", "a.h"})) << "tabs, and nothing after the last name";
     EXPECT_EQ(readDepfile(""), V{});
+    EXPECT_EQ(readDepfile("\n\n  a.o:  a.cpp \t \\\n\\\n  a.h  \n\n"), (V{"a.cpp", "a.h"})) << "no empty names";
 }
 
 TEST(Depfiles, NamesInMakefilesAreUnescaped) {

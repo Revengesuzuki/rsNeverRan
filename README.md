@@ -8,7 +8,7 @@ $ rsneverran record --build build --job linux -o linux.json
 recorded 3 tests, 1 of them in this build
 
 $ rsneverran report --source . linux.json
-rsNeverRan 0.6.8, 1 recorded build: linux
+rsNeverRan 0.6.9, 1 recorded build: linux
 
        3  tests in the source
        1  in at least one recorded build
@@ -95,7 +95,7 @@ jobs:
       # install Ninja and your libraries, then:
       - run: cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=${{ matrix.compiler }}
       - run: cmake --build build
-      - uses: Revengesuzuki/rsNeverRan@v0.6.8
+      - uses: Revengesuzuki/rsNeverRan@v0.6.9
         with:
           command: record
           job: ${{ matrix.compiler }}
@@ -112,7 +112,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: records
-      - uses: Revengesuzuki/rsNeverRan@v0.6.8
+      - uses: Revengesuzuki/rsNeverRan@v0.6.9
         with:
           command: report
           records: records/*/rsneverran.json
@@ -154,7 +154,7 @@ A passing CTest entry can run nothing. GoogleTest, doctest and Catch2 before ver
 - before CMake 3.30 a test whose parentheses span several lines or have a tab in them,
 - since CMake 3.30 the second test in one line, and one in the last line of a file without a line end.
 
-rsNeverRan works out which tests a filter selects, or asks the program, and reports the others. If a typed test runs for one type and not for another, it counts as started, and the report has a note with the filter that selects nothing.
+rsNeverRan works out which tests a filter selects, or asks the program, and reports the others. It also finds a filter that comes through `cmake -E env`, `env` or a script for `sh -c`. If that script takes the arguments from a variable, all tests of the program count as started. If a typed test runs for one type and not for another, it counts as started, and the report has a note with the filter that selects nothing.
 
 If a test is left out on purpose, put it in a file for `--allow`, with the reason:
 
@@ -239,7 +239,7 @@ The rule for a `CMakeLists.txt` that is never used got a trial of its own on 612
 
 The builds were made on Linux with Ninja. The three generators of the second row gave the same result for every test. So did 22 projects of the fourth and fifth row that were built again with Makefiles, 13 of them with Clang. 4 projects with 1,014 tests were built again on Windows with Visual C++, with Ninja, NMake and Ninja Multi-Config. The results were the same, and nothing was reported.
 
-Projects that did not build here say nothing and are not in the table: about 30 for the third row, about 70 for the fourth, 32 for the fifth, 29 of the 40 for the sixth, 67 of the 100 for the seventh, 104 of the 120 for the eighth 36 of the 60 for the ninth and 127 of the 142 for the last. Of the 29, 21 did not configure, compile or link in 7 minutes, 5 built without their tests, and 3 were refused: Ninja never calls two of them finished, and one builds its tests only with a target of its own. Of the 67, 47 did not configure, 15 did not compile or link, 2 took more than 10 minutes, and 3 were built without their tests. Of the 104, 78 did not configure, mostly for a missing library, 20 did not compile or link, 3 took more than 8 minutes, 2 were built without their tests, and 1 was refused because its tests need a target of their own. 0.6.4 records such a build. Of the 36, 19 did not configure, 9 did not compile or link, 1 took more than 5 minutes, and 7 were built without their tests.
+Projects that did not build here say nothing and are not in the table: about 30 for the third row, about 70 for the fourth, 32 for the fifth, 29 of the 40 for the sixth, 67 of the 100 for the seventh, 104 of the 120 for the eighth, 36 of the 60 for the ninth and 127 of the 142 for the last. Of the 29, 21 did not configure, compile or link in 7 minutes, 5 built without their tests, and 3 were refused: Ninja never calls two of them finished, and one builds its tests only with a target of its own. Of the 67, 47 did not configure, 15 did not compile or link, 2 took more than 10 minutes, and 3 were built without their tests. Of the 104, 78 did not configure, mostly for a missing library, 20 did not compile or link, 3 took more than 8 minutes, 2 were built without their tests, and 1 was refused because its tests need a target of their own. 0.6.4 records such a build. Of the 36, 19 did not configure, 9 did not compile or link, 1 took more than 5 minutes, and 7 were built without their tests.
 
 Another 60 projects were chosen because their test names have commas, semicolons, brackets or `::` in them, so they show what such names do and not how often it happens. 15 could be recorded, with 5,068 tests. 122 were reported in 2 of them, none by mistake: 4 are left out on purpose, and 118 come after a name with an unpaired bracket. In two projects that were built by hand, CTest reports only passes although 4 of 14 tests with doctest 2.4.5 and 6 of 81 typed tests with GoogleTest run nothing.
 
