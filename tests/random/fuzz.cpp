@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Broken input for everything that reads text. See fuzz.sh. MODE is json, scan, words, dep, cmake, report, log or gcov.
+// Broken input for everything that reads text. See fuzz.sh. MODE is json, scan, words, dep, cmake, report, log, gcov, python or pytest.
 #include "../../src/record.cpp"
+#include "python.h"
 #include "report.h"
 #include <cstdlib>
 #include <fstream>
@@ -29,6 +30,32 @@ extern "C" int LLVMFuzzerTestOneInput(const unsigned char* d, std::size_t n) {
         const int lines = 1 + static_cast<int>(std::count(s.begin(), s.end(), '\n'));
         for (const auto& t : f.tests) if (t.line < 1 || t.endLine < t.line || t.endLine > lines) std::abort();
         for (const auto& c : f.checks) if (c.line < 1 || c.endLine < c.line || c.endLine > lines || c.test >= f.tests.size() || c.text.empty() || c.text.size() > 100) std::abort();
+    } else if (mode == "python") {
+        const auto f = readPython(s);
+        const int lines = 1 + static_cast<int>(std::count_if(s.begin(), s.end(), [](char c) { return c == '\n' || c == '\r'; }));
+        for (std::size_t i = 0; i < f.names.size(); ++i) {
+            const auto& x = f.names[i];
+            if (x.line < 1 || x.line > lines || x.inside >= static_cast<int>(i) || (x.inside >= 0 && !f.names[static_cast<std::size_t>(x.inside)].isClass) || x.name.empty()) std::abort();
+        }
+    } else if (mode == "pytest") {  // settings, results and source, with @@ between them
+        const auto a = s.find("@@"), b = a == s.npos ? a : s.find("@@", a + 2);
+        const std::string first = s.substr(0, a), second = a == s.npos ? s : s.substr(a + 2, b == s.npos ? b : b - a - 2), third = b == s.npos ? s : s.substr(b + 2);
+        for (const char* name : {"pytest.ini", "pyproject.toml", "setup.cfg"}) { PytestSettings x; readPytestSettings(name, first, x); }
+        fileNameMatch(first.substr(0, 40), second.substr(0, 100));
+        fs::create_directories(dir / "py/a");
+        std::ofstream(dir / "py/pyproject.toml", std::ios::binary) << first;
+        std::ofstream(dir / "r.xml", std::ios::binary) << second;
+        std::ofstream(dir / "py/a/test_a.py", std::ios::binary) << third;
+        std::ofstream(dir / "py/test_b.py") << "from a.test_a import *\nclass TestB(TestA):\n    def test_a(self): pass\n";
+        try {
+            RecordOptions o;
+            o.source = dir / "py";
+            o.pytest = {dir / "r.xml"};
+            o.scan.guessVendored = false;
+            const Record r = makeRecord(o);
+            std::ofstream(dir / "py.json", std::ios::binary) << r.toJson().dump();
+            asText(makeReport({dir / "py", {dir / "py.json"}, {}, true}), true);
+        } catch (const CannotCheck&) {}
     } else if (mode == "words") {
         programsStarted(s); makeWord(s); directoriesAddedBy(s); printable(s);
         for (const auto& w : shellCommands(s)) { Environment e; readWrappers(w, w.size(), e); for (std::size_t i = 0; i < w.size(); ++i) { (void)i; } }

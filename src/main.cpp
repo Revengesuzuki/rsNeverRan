@@ -9,7 +9,7 @@
 
 namespace {
 
-constexpr const char* kUsage = R"(rsneverran: find C++ tests that are in no build
+constexpr const char* kUsage = R"(rsneverran: find C++ tests that are in no build, and Python tests that no job ran
 
   rsneverran record --build DIR [options] -o FILE
       Look at one finished CMake build and write down what it did with every
@@ -26,17 +26,26 @@ constexpr const char* kUsage = R"(rsneverran: find C++ tests that are in no buil
       --include DIR       read a directory that looks like third-party code (repeatable)
       --timeout SECONDS   how long a binary may take to list its tests (default 60)
 
+  rsneverran record --pytest FILE [options] -o FILE
+      Look at the result file of pytest --junitxml and write down what became of
+      every test function in the Python files. Can be given together with --build.
+
+      --pytest FILE       a result file (repeatable)
+      --source DIR        repository root (default: the current directory)
+      --rootdir DIR       the directory pytest calls its rootdir, if it cannot be told from the results
+      --job, --exclude, --include as above
+
   rsneverran report --source DIR [options] RECORD...
-      Merge the records and list tests that none of the builds contains.
+      Merge the records and list tests that none of the jobs contains.
 
       --allow FILE        accepted tests, one per line, with a reason after #
-      --strict            also fail on tests that skip themselves or are behind #if or a CMake condition,
-                          and on checks that no run reached
+      --strict            also fail on tests that skip themselves, are behind #if or a CMake condition or
+                          are left out by the settings of pytest, and on checks that no run reached
       --all               print every test, not only the findings
       --json FILE         write the result as JSON
       --github            print GitHub annotations and fill the step summary
 
-Exit codes: 0 nothing found, 1 tests in no recorded build, 2 could not check.
+Exit codes: 0 nothing found, 1 tests in no recorded job, 2 could not check.
 )";
 
 struct Usage : std::runtime_error { using std::runtime_error::runtime_error; };
@@ -83,8 +92,10 @@ void onlyReplaceOwn(const rsnr::fs::path& p, const std::string& key) {
 int record(Args a) {
     rsnr::RecordOptions o;
     rsnr::fs::path out;
+    std::string ofBuild;  // the first option that only means something with --build
     while (a.next()) {
         const auto& f = a.cur();
+        for (const char* x : {"--config", "--log", "--gcov", "--direct", "--ctest-arg", "--timeout"}) if (f == x && ofBuild.empty()) ofBuild = f;
         if (f == "--build") o.build = a.value();
         else if (f == "--source") o.source = a.value();
         else if (f == "--job") o.job = a.value();
@@ -97,6 +108,8 @@ int record(Args a) {
             if (rsnr::fs::path(program).filename().string().find("llvm-cov") != std::string::npos) o.gcov.push_back("gcov");
         } else if (f == "--direct") o.direct.push_back(a.value());
         else if (f == "--ctest-arg") o.ctestArgs.push_back(a.value());
+        else if (f == "--pytest") o.pytest.emplace_back(a.value());
+        else if (f == "--rootdir") o.pytestRoot = cleanDir(a.value());
         else if (f == "--exclude") o.scan.exclude.push_back(cleanDir(a.value()));
         else if (f == "--include") o.scan.include.push_back(cleanDir(a.value()));
         else if (f == "--timeout") {
@@ -106,15 +119,17 @@ int record(Args a) {
         } else if (f == "-o") out = a.value();
         else throw Usage("unknown option " + f);
     }
-    if (o.build.empty()) throw Usage("record needs --build");
+    if (o.build.empty() && o.pytest.empty()) throw Usage("record needs --build or --pytest");
+    if (o.build.empty() && !ofBuild.empty()) throw Usage(ofBuild + " needs --build");
+    if (!o.pytestRoot.empty() && o.pytest.empty()) throw Usage("--rootdir needs --pytest");
     if (out.empty()) throw Usage("record needs -o");
     onlyReplaceOwn(out, "tool");
     const auto r = rsnr::makeRecord(std::move(o));
     rsnr::writeFile(out, r.toJson().dump() + "\n");
-    std::size_t runs = 0, skipped = 0;
-    for (const auto& t : r.tests) runs += t.state == rsnr::State::Runs, skipped += t.state == rsnr::State::Skipped;
-    std::cout << "recorded " << r.tests.size() << " tests, " << runs << " of them in this build";
-    if (skipped) std::cout << ". " << skipped << " more skipped " << (skipped == 1 ? "itself" : "themselves") << " when CTest ran them";
+    std::size_t all = 0, runs = 0, skipped = 0;
+    for (const auto& t : r.tests) all += t.state != rsnr::State::OtherName, runs += t.state == rsnr::State::Runs, skipped += t.state == rsnr::State::Skipped;
+    std::cout << "recorded " << all << " tests, " << runs << " of them in " << (r.pytest ? r.build ? "this job" : "this run" : "this build");
+    if (skipped) std::cout << ". " << skipped << " more skipped " << (skipped == 1 ? "itself" : "themselves") << " when " << (r.pytest ? "the tests ran" : "CTest ran them");
     std::cout << "\n";
     if (r.hasCoverage) {
         std::size_t reached = 0, missed = 0;

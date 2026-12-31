@@ -105,6 +105,7 @@ while time.time()-t0<limit and bad<8:
         z=subprocess.run(c,cwd=B,env={**os.environ,**pe},capture_output=True,stdin=subprocess.DEVNULL,timeout=60);o=z.stdout.decode(errors='replace')
         q=set(re.findall(r'RAN (.*)$',o,re.M));really|=q
         if (z.returncode or c[-2:-1] in(['-c'],['-ec'])) and not q and (z.returncode or subprocess.run([exe]+c_args.get(id(c),[]),cwd=B,env={**os.environ,**pe,**c_env.get(id(c),{})},capture_output=True,stdin=subprocess.DEVNULL).returncode): failed=1  # CTest shows that itself
+        if FR=='catch' and '--warn' in c_args.get(id(c),[]) and {'-a','-x'}&set(c_args[id(c)]): failed=1  # the tests have no check, so it stops after the first ones
     x=subprocess.run([TOOL,'record','--build',B,'-o',W+'/r.json'],capture_output=True,text=True);n+=1;runs+=bool(really)
     if x.returncode: print(seed-1,ents,x.stdout+x.stderr);bad+=1;continue
     if 'could not be resolved' in x.stdout: continue

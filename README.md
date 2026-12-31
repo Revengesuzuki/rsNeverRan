@@ -8,7 +8,7 @@ $ rsneverran record --build build --job linux -o linux.json
 recorded 3 tests, 1 of them in this build
 
 $ rsneverran report --source . linux.json
-rsNeverRan 2.0.0, 1 recorded build: linux
+rsNeverRan 3.0.0, 1 recorded build: linux
 
        3  tests in the source
        1  in at least one recorded build
@@ -29,7 +29,7 @@ Compiled, but missing from the test binary
 
 Both missing tests in this example would fail if they ran. Nobody added one file to `CMakeLists.txt`. The other sits in a static library, and the linker drops an object that nothing refers to. CTest was never told about either of them.
 
-rsNeverRan reads the GoogleTest, Catch2, doctest and Boost.Test cases straight from your `.cpp` files and looks for each of them in your builds. It compares nothing with an earlier run, so it also finds a test that has been missing since the day it was written.
+rsNeverRan reads the GoogleTest, Catch2, doctest and Boost.Test cases straight from your `.cpp` files and looks for each of them in your builds. For [Python tests](#python-tests-that-no-job-ran) it does the same with the results of pytest. It compares nothing with an earlier run, so it also finds a test that has been missing since the day it was written.
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/how-light.webp"><img width="100%" src="docs/images/art/how-dark.webp" alt="Three steps. Each build records the tests it has. The records are compared with your source. Tests that no build has are listed."></picture>
 
@@ -71,7 +71,7 @@ $ rsneverran record --build build --job linux -o linux.json
 recorded 3 tests, 2 of them in this build. 1 more skipped itself when CTest ran them
 
 $ rsneverran report --source . --all linux.json
-rsNeverRan 2.0.0, 1 recorded build: linux
+rsNeverRan 3.0.0, 1 recorded build: linux
 
        3  tests in the source
        2  in at least one recorded build
@@ -101,7 +101,7 @@ recorded 2 tests, 2 of them in this build
 in the tests that ran, 2 of 3 lines with a check were never reached
 
 $ rsneverran report --source . --all linux.json
-rsNeverRan 2.0.0, 1 recorded build: linux
+rsNeverRan 3.0.0, 1 recorded build: linux
 
        2  tests in the source
        2  in at least one recorded build
@@ -121,6 +121,48 @@ A coverage report counts these lines among thousands of others. Here you get onl
 
 This works with GCC and Clang, whose data `gcov` or `llvm-cov` reads. `record` takes the one that belongs to the compiler of the build. If it does not find it, name it with `--gcov`. `EXPECT_` and `ASSERT_`, `CHECK` and `REQUIRE` and the ones of Boost.Test count, also macros of your own with such a name. `FAIL()`, `EXPECT_TRUE(false)` and `EXPECT_FALSE("no")` do not, because they stand where nothing should come.
 
+## Python tests that no job ran
+
+pytest tells you about the tests it ran. It says nothing about the ones it never saw. In this example a CI step names `tests/test_cart.py`, and everything in it is green:
+
+```console
+$ pytest -q tests/test_cart.py --junitxml=results.xml
+2 passed, 1 skipped in 0.01s
+
+$ rsneverran record --pytest results.xml --job linux -o linux.json
+recorded 6 tests, 2 of them in this run. 1 more skipped itself when the tests ran
+
+$ rsneverran report --source . linux.json
+rsNeverRan 3.0.0, 1 recorded run: linux
+
+       6  tests in the source
+       2  in at least one recorded run
+       1  A later test with the same name replaces it
+       1  In a class that pytest does not collect
+       1  No run of pytest has a test of the file
+       1  Started, but skipped itself in every recorded run (not a failure)
+
+A later test with the same name replaces it
+  tests/test_cart.py  1 test
+    line 13 defines test_discount again
+      line 6  test_discount
+In a class that pytest does not collect
+  tests/test_cart.py  1 test
+    pytest collects Test* and children of unittest.TestCase, not a class named CartTests
+      line 10  CartTests::test_empty
+No run of pytest has a test of the file
+  tests/test_refund.py  1 test
+    no result names a test of this file
+      line 1  test_refund
+
+1 test in the groups marked "not a failure"; --all lists them.
+3 tests not in any recorded run.
+```
+
+`record` reads the test functions from your `.py` files and compares them with the file that pytest writes. It starts no Python, imports nothing and needs no CMake build. It follows classes and functions that a file takes from another one, so a test in a shared base class counts if one of its children ran it. For `python_files`, `python_classes`, `python_functions`, `testpaths`, `norecursedirs` and `addopts` it reads the same settings file as pytest.
+
+Run it in every job and give all records to one `report`, as described in the next section. If a job has C++ tests as well, use `--build` and `--pytest` together. If one job runs pytest several times, repeat `--pytest`.
+
 ## One record per CI job
 
 A test for Windows is never in your Linux build, and that is fine as long as some job has it. So run `record` in each job, after the tests and before anything changes the source, and give all the files to one `report`:
@@ -131,7 +173,7 @@ rsneverran report --source . linux.json windows.json
 
 If the build directory has several configurations and more than one of them is built, name the one you mean: `--config Release`. Record each configuration right after you build it, because `gtest_discover_tests()` keeps one list for all of them, that of the last build.
 
-A test counts as present if any record contains it. The records must come from the same commit. If a test file differs, `report` stops.
+A test counts as present if any record contains it. Records of builds and of pytest can be mixed. The records must come from the same commit. If a test file differs, `report` stops.
 
 `record` runs your test binaries, but only those that contain tests and only to list them. It refuses a build that is not finished, because a missing object file and a test lost by the linker look the same from outside.
 
@@ -141,7 +183,7 @@ If your tests need a display, start `record` as you start them, for example with
 
 ### What it starts and what it changes
 
-`record` starts your test programs and CTest, both only to list tests. It also starts Ninja if the build uses it, always with `-n`, `git ls-files`, CMake if the build has a `file(GLOB ... CONFIGURE_DEPENDS)` to check, and `gcov` or `llvm-cov`, which only reads, if there is coverage. `report` starts nothing. Neither of them connects to a network.
+`record` starts your test programs and CTest, both only to list tests. It also starts Ninja if the build uses it, always with `-n`, `git ls-files`, CMake if the build has a `file(GLOB ... CONFIGURE_DEPENDS)` to check, and `gcov` or `llvm-cov`, which only reads, if there is coverage. With `--pytest` alone, `git ls-files` is all it starts. `report` starts nothing. Neither of them connects to a network.
 
 The only file that stays is the one you name with `-o` or `--json`. An existing file is replaced only if rsNeverRan wrote it. Everything else goes into a temporary directory that is removed at the end, also the coverage data that programs built with `--coverage` or `-fprofile-instr-generate` write when they list their tests. CTest empties its `LastTest.log` even for a list, so `record` moves that log aside and back again. Two things are not in its hands: what the code of your test programs does before their `main()`, and the note that CMake leaves in the build directory when a `CONFIGURE_DEPENDS` pattern matches a new file.
 
@@ -166,7 +208,7 @@ jobs:
       - run: cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=${{ matrix.compiler }}
       - run: cmake --build build
       - run: ctest --test-dir build --output-on-failure
-      - uses: Revengesuzuki/rsNeverRan@v2.0.0
+      - uses: Revengesuzuki/rsNeverRan@v3.0.0
         with:
           command: record
           job: ${{ matrix.compiler }}
@@ -183,10 +225,22 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: records
-      - uses: Revengesuzuki/rsNeverRan@v2.0.0
+      - uses: Revengesuzuki/rsNeverRan@v3.0.0
         with:
           command: report
           records: records/*/rsneverran.json
+```
+
+For Python, `record` takes the results in place of a build:
+
+```yaml
+      - run: pytest --junitxml=results.xml
+      - uses: Revengesuzuki/rsNeverRan@v3.0.0
+        if: ${{ !cancelled() }}
+        with:
+          command: record
+          pytest: results.xml
+          job: ${{ matrix.python }}
 ```
 
 The report prints one GitHub annotation per file and writes a table to the job summary. Other options go into `args`, one word per line. The Action needs no permission but `contents: read`. It builds rsNeverRan from source in the temporary directory of the runner and downloads nothing else. This repository checks itself [the same way](.github/workflows/ci.yml).
@@ -202,12 +256,17 @@ The report prints one GitHub annotation per file and writes a table to the job s
 | Its target exists but was not built | yes |
 | The binary has the test, but CTest does not start it | yes |
 | The object was compiled, but the linker left it out | yes |
+| Python: a later test with the same name replaces it | yes |
+| Python: its class has an `__init__()` or a name that pytest does not collect | yes |
+| Python: pytest read the file, but the test is in no result, for example because of `-m` or `-k` | yes |
+| Python: no result names a test of the file | yes |
+| Python: `testpaths`, `norecursedirs`, `--ignore` in `addopts`, `collect_ignore` or `collect_ignore_glob` leaves the file out | with `--strict` |
 | CMake names the file under a condition no recorded build met | with `--strict` |
 | Only a file rsNeverRan does not interpret names it, such as a Makefile, a Jamfile or a Bazel `BUILD` file | with `--strict` |
 | `#if` removed the test in every recorded build | with `--strict` |
-| The test skipped itself every time that CTest ran it | with `--strict` |
+| The test skipped itself every time that CTest or pytest ran it | with `--strict` |
 | The test ran, but a check in it was never reached | with `--strict` |
-| `DISABLED_`, a hidden tag, or `DISABLED` in CTest | no |
+| `DISABLED_`, a hidden tag, `DISABLED` in CTest, or `__test__ = False` | no |
 
 A test that is only listed appears in the report, but the exit code stays 0. Exit code 2 means something could not be checked: an unfinished build, a binary that would not list its tests, a record from another commit, a build with none of the tests in it, or a project that calls `enable_testing()` and then registers no test. It never counts as a pass.
 
@@ -256,6 +315,7 @@ A line that no longer matches anything is mentioned in the report.
 ### Not tried
 
 - The Visual Studio generator was not tried on any project of somebody else.
+- Python projects of other people were only tried on Linux, with pytest 7.4, 8.4 and 9.2.
 - The notes about an option that GoogleTest does not understand and about tests from macros or `RegisterTest()` came with 0.6.6. None of the 18 projects recorded since then has such an option. One project of somebody else has such a test, and the note about it is right.
 
 ### Tests that skip themselves
@@ -280,6 +340,18 @@ A test that does part of its work before it skips itself is listed too.
 - What a test does in another process, as in `EXPECT_DEATH`, is left out, and so is a test that calls `fork()` itself. A helper of yours that calls it goes unnoticed: a check in the new process is listed if that ends with `_exit()`. A program that crashes or is killed writes no coverage.
 - If the coverage of one object is older than the object or cannot be read, the checks in its files are not listed, and `record` says so.
 - The data add up over all runs since the last build. Visual C++ has none that `gcov` could read.
+
+### Python tests
+
+- Only functions that are written in a `.py` file count. Tests that a plugin, a loop or `type()` makes, doctests and the cases of `runTest()` are in the results and not in the source. `record` says how many there are.
+- If the same name stands in an `if` and its `else`, the results do not say which of the two ran, so both count as run. The same is true if a file imports a test under a condition.
+- Where Python would look for a module is not known. If two files fit an import equally well, a test in one of them can count as run because of the other.
+- A test in which one subtest skips, or that skips while it is cleaned up, looks in the results as if it had skipped as a whole. It is listed as skipped unless it ran without that in another job.
+- If pytest stops early, because of `-x`, a crash or a timeout, the tests after that are reported. If it could not import a file and ran nothing at all, `record` refuses the results.
+- Options on the command line of pytest, such as `-c` or `-o`, are not in the results. If they change what pytest collects, the cause can be wrong. Whether a test ran does not depend on it.
+- A test function in a file whose name pytest does not collect is no test. If the file stands next to test files and nothing imports it, there is a note.
+- Virtual environments, hidden directories, `node_modules` and what Git ignores are not read.
+- The names in the results are relative to pytest's `rootdir`. `record` works out which directory that is. If two fit equally well, name it with `--rootdir`.
 
 ### Finding the cause
 
@@ -368,6 +440,22 @@ Six open-source projects with GoogleTest, Catch2 or doctest were built with GCC 
 Two of the projects were built again with Clang 18, and one with `-O3`. Nothing was listed that had been reached. With `-O3`, 2 of the 26 lines were missing from the list.
 
 These projects are well tested, so the numbers do not say how often it happens elsewhere. On macOS only the tests of rsNeverRan itself were run.
+
+### Python tests, compared with a log
+
+17 open-source projects from PyPI were run once with pytest on Linux. A small plugin wrote down the source line of every test function that was started, and that list was compared with the record.
+
+| 17 projects | Tests |
+|---|---:|
+| In the source | 17,992 |
+| In the results | 16,602 |
+| Skipped themselves, mostly because a package was not installed | 828 |
+| Left out by the settings of pytest | 109 |
+| Reported | 453 |
+
+The log and the record agree on every one of them. 448 of the 453 have a marker that the project itself deselects in `addopts`, so somebody has to start them on purpose. The other 5 are methods called `test_...` in a class that is no test class, and pytest has never started them. Before a correction, one function in a module that has doctests was reported by mistake.
+
+Three more projects said nothing: one has no tests in its archive, one needs modules that were not installed, and one took too long.
 
 ## Licence
 

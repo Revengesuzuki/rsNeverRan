@@ -14,17 +14,22 @@ namespace rsnr {
 namespace {
 
 struct CauseText { Cause cause; const char* id; const char* title; };
-constexpr std::array<CauseText, 12> kCauses{{
+constexpr std::array<CauseText, 17> kCauses{{
     {Cause::NoBuildFile, "no-build-file", "File is named in no build file"},
     {Cause::CommentedOut, "commented-out", "File is commented out in the build files"},
     {Cause::NotAdded, "directory-not-added", "File is named in a CMakeLists.txt that is never used"},
     {Cause::NotBuilt, "target-not-built", "Target exists but was never built"},
     {Cause::NotInCTest, "not-in-ctest", "Built, but CTest does not start it"},
     {Cause::NotLinked, "not-linked", "Compiled, but missing from the test binary"},
+    {Cause::Replaced, "replaced", "A later test with the same name replaces it"},
+    {Cause::NoClass, "class-not-collected", "In a class that pytest does not collect"},
+    {Cause::NotSelected, "not-selected", "pytest read the file, but no result has the test"},
+    {Cause::NotRead, "file-not-collected", "No run of pytest has a test of the file"},
     {Cause::Skipped, "skipped", "Started, but skipped itself in every recorded run"},
     {Cause::ConditionFalse, "condition-false", "CMake names the file, but not in a recorded configuration"},
     {Cause::OtherBuildSystem, "other-build-system", "Named only in files rsNeverRan does not interpret"},
     {Cause::CompiledOut, "compiled-out", "Removed by #if in every recorded build"},
+    {Cause::LeftOut, "left-out", "Left out by the settings of pytest"},
     {Cause::Off, "switched-off", "Switched off in the source or in CTest"},
     {Cause::Unclear, "unclear", "Could not be checked"},
 }};
@@ -101,12 +106,12 @@ std::vector<Group> groups(const Report& r) {
 std::string basicVerdict(const Report& r) {
     const auto n = r.findings(), u = r.count(Cause::Unclear);
     const std::string lost = r.strict && !r.lostChecks.empty() ? plural(r.lostChecks.size(), "check") + " never reached" : "";
-    if (!r.seen && !r.allowed && !r.anyCompiled) return "None of the tests in the source is in a recorded build; check that the tests were built";
-    if (n) return plural(n, "test") + " not in any recorded build" + (lost.empty() ? "" : "; " + lost) + (u ? "; " + plural(u, "more test") + " could not be checked" : "");
+    if (!r.seen && !r.allowed && !r.anyCompiled) return "None of the tests in the source is in a recorded " + r.noun + "; check that the tests were built";
+    if (n) return plural(n, "test") + " not in any recorded " + r.noun + (lost.empty() ? "" : "; " + lost) + (u ? "; " + plural(u, "more test") + " could not be checked" : "");
     if (!lost.empty()) return lost + (u ? "; " + plural(u, "test") + " could not be checked" : "");
     if (u) return "No finding, but " + plural(u, "test") + " could not be checked";
-    if (!r.entries.empty()) return "No failure; " + plural(r.entries.size(), "test") + " not in any recorded build for the reasons above";
-    return std::string("Every test is in a recorded build") + (r.allowed ? " or in the allow file" : "");
+    if (!r.entries.empty()) return "No failure; " + plural(r.entries.size(), "test") + " not in any recorded " + r.noun + " for the reasons above";
+    return "Every test is in a recorded " + r.noun + (r.allowed ? " or in the allow file" : "");
 }
 
 std::string verdict(const Report& r) {
@@ -165,8 +170,8 @@ std::string validUtf8(const std::string& s) {
 }  // namespace
 
 bool isFinding(Cause c, bool strict) {
-    if (c <= Cause::NotLinked) return true;
-    return strict && c <= Cause::CompiledOut;
+    if (c <= Cause::NotRead) return true;
+    return strict && c <= Cause::LeftOut;
 }
 
 std::size_t Report::count(Cause c) const {
@@ -205,18 +210,34 @@ Report makeReport(const ReportOptions& options) {
         for (const auto& n : r.notes) out.notes.push_back(out.jobs.back() + ": " + n);
     }
 
+    const bool builds = std::any_of(records.begin(), records.end(), [](const Record& r) { return r.build; });
+    const bool runs = std::any_of(records.begin(), records.end(), [](const Record& r) { return r.pytest; });
+    out.noun = !runs ? "build" : !builds ? "run" : "job";
+
     // All records must describe the checkout in front of us.
-    const auto& first = records.front();
-    for (std::size_t i = 0; i < records.size(); ++i) {
+    for (std::size_t i = 0; i < records.size(); ++i)
         for (const auto& [file, hash] : records[i].hashes) {
             const auto p = root / file;
             if (!fs::is_regular_file(p, ec)) throw CannotCheck("record " + out.jobs[i] + " names " + file + ", which is not in " + root.string() + ". Is that the same --source, and the same commit?");
             if (textHash(readFile(p)) != hash) throw CannotCheck("record " + out.jobs[i] + " was made from a different version of " + file);
         }
-        for (const Record* pair : {static_cast<const Record*>(&records[i]), &first})
-            for (const auto& [file, _] : pair->hashes)
-                if (const bool inFirst = pair == &first; !(inFirst ? records[i] : first).hashes.count(file))
-                    throw CannotCheck("records " + out.jobs[0] + " and " + out.jobs[i] + " do not cover the same test files. Only " + out.jobs[inFirst ? 0 : i] + " has " + file + ". Record both with the same --include and --exclude");
+    // And the same files, the C++ files of the builds and the Python files of the runs.
+    for (const bool python : {false, true}) {
+        std::size_t first = records.size();
+        std::set<std::string> files;
+        for (std::size_t i = 0; i < records.size(); ++i) {
+            if (!(python ? records[i].pytest : records[i].build)) continue;
+            std::set<std::string> here;
+            if (!python) for (const auto& [file, _] : records[i].hashes) { if (!endsWith(file, ".py")) here.insert(file); }
+            else for (const auto& t : records[i].tests) if (t.framework == Framework::Pytest && t.state != State::OtherName && t.state != State::LeftOut) here.insert(t.file);
+            if (first == records.size()) { first = i; files = here; continue; }
+            for (const auto* a : {&here, &files}) {
+                const std::size_t has = a == &here ? i : first, not_ = a == &here ? first : i;
+                for (const auto& file : *a)
+                    if (!records[not_].hashes.count(file))
+                        throw CannotCheck("records " + out.jobs[first] + " and " + out.jobs[i] + " do not cover the same test files. Only " + out.jobs[has] + " has " + file + ". Record both with the same --include and --exclude");
+            }
+        }
     }
     std::set<std::string> skipped;  // a job may have downloaded something that the others do not have
     for (const auto& r : records) skipped.insert(r.skippedDirs.begin(), r.skippedDirs.end());
@@ -249,13 +270,18 @@ Report makeReport(const ReportOptions& options) {
         }
     }
 
+    std::vector<const RecordedTest*> others;
     for (auto& [key, t] : best) {
         if (!supported(t.framework)) {
             ++out.outOfScope[frameworkName(t.framework)];
             continue;
         }
+        if (t.state == State::OtherName) {  // no test for pytest, but maybe for its author
+            if (!t.evidence.empty()) others.push_back(&t);
+            continue;
+        }
         ++out.inSource;
-        out.anyCompiled |= t.state < State::NotBuilt;
+        out.anyCompiled |= t.framework == Framework::Pytest || t.state < State::NotBuilt;
         if (t.state == State::Runs) { ++out.seen; continue; }
         bool allowed = false;
         for (auto& a : allow) if (wildcardMatch(a.file, t.file) && wildcardMatch(a.name, t.name)) allowed = a.used = true;
@@ -264,7 +290,8 @@ Report makeReport(const ReportOptions& options) {
         Entry e;
         e.test = t;
         e.why = t.evidence;
-        if (records.size() > 1 && t.state != State::NotCompiled) e.why += " (" + furthest[key] + ")";
+        const bool ofTheSource = t.state == State::NotCompiled || t.state == State::Replaced || t.state == State::NoClass || t.state == State::NotRead || t.state == State::LeftOut;
+        if (records.size() > 1 && !ofTheSource) e.why += " (" + furthest[key] + ")";
         switch (t.state) {
             case State::Skipped: e.cause = Cause::Skipped; break;
             case State::Off: e.cause = Cause::Off; break;
@@ -272,6 +299,11 @@ Report makeReport(const ReportOptions& options) {
             case State::NotLinked: e.cause = Cause::NotLinked; break;
             case State::CompiledOut: e.cause = Cause::CompiledOut; break;
             case State::NotBuilt: e.cause = Cause::NotBuilt; break;
+            case State::Replaced: e.cause = Cause::Replaced; break;
+            case State::NoClass: e.cause = Cause::NoClass; break;
+            case State::NotSelected: e.cause = Cause::NotSelected; break;
+            case State::NotRead: e.cause = Cause::NotRead; break;
+            case State::LeftOut: e.cause = Cause::LeftOut; break;
             case State::NotCompiled: {
                 auto known = reach.find(t.file);
                 if (known == reach.end()) known = reach.emplace(t.file, findReach(buildFiles, tree, t.file)).first;
@@ -295,6 +327,12 @@ Report makeReport(const ReportOptions& options) {
             default: e.cause = Cause::Unclear;
         }
         out.entries.push_back(std::move(e));
+    }
+    if (!others.empty()) {
+        std::string note = others.size() == 1 ? "one file has test functions, but pytest does not read it, because its name fits none of " : std::to_string(others.size()) + " files have test functions, but pytest does not read them, because their names fit none of ";
+        note += others[0]->evidence + ":";
+        for (std::size_t i = 0; i < others.size() && i < 5; ++i) note += (i ? ", " : " ") + others[i]->file;
+        out.notes.push_back(note + (others.size() > 5 ? " and more" : ""));
     }
     std::map<std::string, CheckedLines> checks;
     for (std::size_t i = 0; i < records.size(); ++i) {
@@ -326,12 +364,12 @@ Report makeReport(const ReportOptions& options) {
 
 std::string asText(const Report& r, bool all) {
     std::ostringstream o;
-    o << "rsNeverRan " << kVersion << ", " << plural(r.jobs.size(), "recorded build") << ":";
+    o << "rsNeverRan " << kVersion << ", " << plural(r.jobs.size(), "recorded " + r.noun) << ":";
     for (const auto& j : r.jobs) o << " " << printable(j);
     o << "\n\n";
     auto row = [&](std::size_t n, const std::string& w) { o << std::string(8 - std::min<std::size_t>(7, std::to_string(n).size()), ' ') << n << "  " << w << "\n"; };
     row(r.inSource, "tests in the source");
-    row(r.seen, "in at least one recorded build");
+    row(r.seen, "in at least one recorded " + r.noun);
     if (r.allowed) row(r.allowed, "in the allow file");
     for (const auto& c : kCauses) if (auto n = r.count(c.cause)) row(n, std::string(c.title) + (isFinding(c.cause, r.strict) ? "" : c.cause == Cause::Unclear ? "" : " (not a failure)"));
     if (!r.covered.empty()) {
@@ -385,7 +423,7 @@ std::string asText(const Report& r, bool all) {
 std::string asMarkdown(const Report& r) {
     std::ostringstream o;
     o << "### rsNeverRan: " << (r.inSource ? verdict(r) : "no test found") << "\n\n";
-    o << r.seen << " of " << r.inSource << " tests in the source are in at least one of " << plural(r.jobs.size(), "recorded build") << ".\n\n";
+    o << r.seen << " of " << r.inSource << " tests in the source are in at least one of " << plural(r.jobs.size(), "recorded " + r.noun) << ".\n\n";
     const auto gs = groups(r);
     if (!gs.empty()) {
         o << "| Tests | File | Cause | Evidence |\n|---:|---|---|---|\n";
@@ -413,7 +451,7 @@ std::string asAnnotations(const Report& r) {
     for (const auto& g : groups(r)) {
         const bool bad = isFinding(g.cause, r.strict);
         if (!bad && g.cause != Cause::Unclear) continue;
-        o << (bad ? "::error" : "::warning") << " file=" << escapeProperty(g.file) << ",line=" << g.tests.front()->test.line << ",title=" << escapeProperty(plural(g.tests.size(), "test") + (bad ? " not in any recorded build" : " could not be checked"))
+        o << (bad ? "::error" : "::warning") << " file=" << escapeProperty(g.file) << ",line=" << g.tests.front()->test.line << ",title=" << escapeProperty(plural(g.tests.size(), "test") + (bad ? " not in any recorded " + r.noun : " could not be checked"))
           << "::" << escapeAnnotation(std::string(text(g.cause).title) + ": " + g.why) << "\n";
     }
     if (r.strict)

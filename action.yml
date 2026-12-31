@@ -1,13 +1,16 @@
 name: rsNeverRan
-description: Find C++ tests that are in no CI build
+description: Find C++ and Python tests that no CI job ran
 author: Revengesuzuki
 inputs:
   command:
     description: record or report
     required: true
   build:
-    description: "record: the CMake build directory"
-    default: build
+    description: "record: the CMake build directory. It is build unless pytest is given"
+    default: ""
+  pytest:
+    description: "record: result files of pytest --junitxml, one path or glob per line"
+    default: ""
   source:
     description: Repository root
     default: .
@@ -48,6 +51,7 @@ runs:
       env:
         RSNR_COMMAND: ${{ inputs.command }}
         RSNR_BUILD: ${{ inputs.build }}
+        RSNR_PYTEST: ${{ inputs.pytest }}
         RSNR_SOURCE: ${{ inputs.source }}
         RSNR_JOB: ${{ inputs.job }}
         RSNR_OUTPUT: ${{ inputs.output }}
@@ -58,16 +62,24 @@ runs:
         while IFS= read -r word; do
           if [ -n "$word" ]; then args+=("$word"); fi
         done <<< "$RSNR_ARGS"
+        # Calls "$1" with every file that a line of "$2" names. A pattern that matches nothing is passed on
+        # and fails as a missing file.
+        each() {
+          while IFS= read -r pattern; do
+            if [ -z "$pattern" ]; then continue; fi
+            while IFS= read -r file; do "$1" "$file"; done < <(compgen -G "$pattern" || printf '%s\n' "$pattern")
+          done <<< "$2"
+        }
+        result() { args+=(--pytest "$1"); }
+        record() { args+=("$1"); }
         case "$RSNR_COMMAND" in
           record)
-            args=(record --build "$RSNR_BUILD" --source "$RSNR_SOURCE" --job "$RSNR_JOB" -o "$RSNR_OUTPUT" ${args[@]+"${args[@]}"}) ;;
+            args=(record --source "$RSNR_SOURCE" --job "$RSNR_JOB" -o "$RSNR_OUTPUT" ${args[@]+"${args[@]}"})
+            each result "$RSNR_PYTEST"
+            if [ -n "$RSNR_BUILD" ] || [ -z "$RSNR_PYTEST" ]; then args+=(--build "${RSNR_BUILD:-build}"); fi ;;
           report)
             args=(report --source "$RSNR_SOURCE" --github ${args[@]+"${args[@]}"})
-            while IFS= read -r pattern; do
-              if [ -z "$pattern" ]; then continue; fi
-              # A pattern that matches nothing is passed on and fails as a missing file.
-              while IFS= read -r file; do args+=("$file"); done < <(compgen -G "$pattern" || printf '%s\n' "$pattern")
-            done <<< "$RSNR_RECORDS" ;;
+            each record "$RSNR_RECORDS" ;;
           *)
             echo "command must be record or report" >&2
             exit 2 ;;
