@@ -271,15 +271,20 @@ TEST_F(Merge, TheJsonIsValidUtf8) {
     for (const std::string good : {" \xE2\x82\xAC ", " \xF0\x9F\x98\x80"}) EXPECT_NE(all.find(good), std::string::npos) << all;
 }
 
+// Four times as many may take four times as long, and not sixteen times. A limit in seconds depends on the machine.
 TEST_F(Merge, ManyFilesTakeNoLongTime) {
-    Record r;
-    r.hashes["t.cpp"] = textHash(source);
-    for (int i = 0; i < 60'000; ++i) r.tests.push_back({"a/long/directory/for/every/one/of/them/t" + std::to_string(i) + ".cpp", 2, "A.B", Framework::GoogleTest, State::NotLinked, "why"});
-    writeFile(dir.path() / "r.json", r.toJson().dump());
-    const auto rep = report({dir.path() / "r.json"});
-    const auto before = std::chrono::steady_clock::now();
-    EXPECT_GT(asText(rep, false).size() + asAnnotations(rep).size(), 100'000u);
-    EXPECT_LT(std::chrono::steady_clock::now() - before, std::chrono::seconds(10));
+    auto needs = [&](int files) {
+        Record r;
+        r.hashes["t.cpp"] = textHash(source);
+        for (int i = 0; i < files; ++i) r.tests.push_back({"a/long/directory/for/every/one/of/them/t" + std::to_string(i) + ".cpp", 2, "A.B", Framework::GoogleTest, State::NotLinked, "why"});
+        writeFile(dir.path() / "r.json", r.toJson().dump());
+        const auto rep = report({dir.path() / "r.json"});
+        const auto before = std::chrono::steady_clock::now();
+        EXPECT_GT(asText(rep, false).size() + asAnnotations(rep).size(), 100'000u);
+        return std::chrono::duration<double>(std::chrono::steady_clock::now() - before).count();
+    };
+    const double few = needs(10'000), many = needs(40'000);
+    EXPECT_LT(many, 9 * few + 0.5) << few;
 }
 
 #ifndef _WIN32
