@@ -58,11 +58,17 @@ What each version changed is in [CHANGELOG.md](CHANGELOG.md).
 
 0.6.11 is out (31 December), with what the fourth audit found, and a failing test for each error.
 
-0.6.12 brings what the fifth audit found, again with a failing test for each error. A release has no files of its own, only the source archives that GitHub makes from the tag, so there is no program in it that somebody would have to trust.
+0.6.12 is out (31 December), with what the fifth audit found, again with a failing test for each error. A release has no files of its own, only the source archives that GitHub makes from the tag, so there is no program in it that somebody would have to trust.
 
 The programs that make random input for the audits are in `tests/random`, each with its call in the first lines. They run on Linux, only by hand and not in CI. A new audit should take new seeds.
 
 To run the whole suite, choose `all` and enter `.` as the name. Without the `.`, a run for `windows` leaves out the tests with Visual Studio's generator.
+
+1.0.0 brings tests that skip themselves. Everything before it asks whether CTest would start a test. But a suite is also green if each CI job lacks what a test needs and the test ends with `GTEST_SKIP()`. That is the question of this project, "which tests never ran?", and no summary of CTest answers it across several jobs. The other candidates for a large feature were a comparison with an earlier record, which would show tests that vanished between two commits, and builds of Meson. They are kept for 2.0.0 and 3.0.0.
+
+How it works: `results.cpp` reads `LastTest.log`, in which CTest keeps the whole output of each entry. The JUnit file of CTest was not taken, because it cuts the output of a passed entry after 1,024 bytes. A test is called skipped only if every entry that starts it says so. `tests/random/skips.py` compares that with what the tests themselves write down.
+
+State of 1.0.0 (31 December): the code, its tests and the documentation are on the branch `skips`. On Linux the 286 tests pass with GCC, `harmless.py` finds nothing, and with seeds from 1,010,000 on nothing was wrong in 1,684 command lines for doctest, Catch2 and Boost.Test, 87 projects of `targets.py`, those of `projects.py` for six minutes, 27 programs of `sources.py`, 1,400 sets of records, 700 trees of CMake files and 160 seconds of fuzzing. `skips.py` found one error in the first version, an environment of GoogleTest that skips everything, and nothing in 120 projects after that. Still to do: CI on all systems, one complete reading of the code with the new feature, and the Action in a separate public example.
 
 1. Try the Visual Studio generator on other people's projects on a Windows computer. Their names must not go into Actions, and there is no such computer to use yet.
 2. Bazel, Meson and Xcode are not planned.

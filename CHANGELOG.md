@@ -1,5 +1,14 @@
 # Changes
 
+## 1.0.0 (31 December 2026)
+
+rsNeverRan now finds tests that CTest starts and that [skip themselves](README.md#tests-that-skip-themselves) in every CI job, with `GTEST_SKIP()`, Catch2's `SKIP()` or a precondition of Boost.Test. Until now they counted as run.
+
+- `record` reads the `LastTest.log` that CTest leaves in the build directory. Run `ctest` before `record` to use this. Nothing else has to change, and without a log the result is the same as before.
+- `--log FILE` adds more logs if CTest runs several times.
+- `report` lists these tests with the reason they gave. They fail the run only with `--strict`, like tests behind `#if`. If you use `--strict` already, 1.0.0 may report tests that 0.6.12 did not.
+- `report` of 0.6.12 and older cannot read a record with such a test. Use the same version in all jobs.
+
 ## 0.6.12 (31 December 2026)
 
 A fifth audit read all of the code again. This time it also compared a project, the home directory and the temporary directory before and after each command, and sent signals at random moments. Each of these errors has a test that failed before. The README has a new section about [what rsNeverRan starts and changes](README.md#what-it-starts-and-what-it-changes).
