@@ -1,12 +1,14 @@
 # Changes
 
-## 2.0.0 (not released)
+## 2.0.0 (31 December 2026)
 
 rsNeverRan now names [checks that no run reached](README.md#checks-that-no-run-reached): the `EXPECT_EQ` in a loop over nothing, behind an `if` that is false on every CI machine, or after an early `return`. The test ran and passed, but that line never did.
 
 - `record` reads the coverage of a build with GCC's or Clang's `--coverage`, after `ctest` has run. It uses the `gcov` or `llvm-cov` of the compiler, or the one named with `--gcov`. Without coverage nothing changes.
 - `report` merges the jobs. A line that one of them reached is not listed. The list fails the run only with `--strict`, and `--allow` accepts the checks of a test like the test itself. If you use `--strict` and one of your jobs builds with `--coverage`, 2.0.0 may fail a run that passed with 1.0.0.
 - The file of `--json` has the lines under `checks`.
+
+One error is corrected, which has been there since 0.6.12. On Linux and macOS, `record` could lose the output of a program that ended at an unlucky moment on a busy machine. It then said that CTest or a test program did not list its tests, or that a program has none.
 
 ## 1.0.0 (31 December 2026)
 

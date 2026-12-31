@@ -70,7 +70,7 @@ How it works: `results.cpp` reads `LastTest.log`, in which CTest keeps the whole
 
 1.0.0 is out (31 December). Before that, CI passed on all systems, the code was read once from beginning to end with the new feature, and the random programs ran with new seeds from 1,300,000 on. `targets.py` found one error that is older than 1.0.0: a file in `third_party/` could stand for one with the same name and a test in the same line. It has a failing test now and is corrected, and after that the changed code was read again and the random programs ran once more. `records.py` had an error in its own rules, which had not been told about skipped tests. Four projects of other people were recorded after their tests had run. In one of them five tests skip themselves, all five were named, and the log of CTest agrees. The Action ran in [rsNeverRan-example](https://github.com/Revengesuzuki/rsNeverRan-example) with nothing but `contents: read`, on Linux, macOS and Windows.
 
-2.0.0 is on the branch `checks`: lines with a check that no run reached, although their test ran. `coverage.cpp` reads what `gcov --stdout` or `llvm-cov gcov --stdout` prints, `scan.cpp` finds the checks in the body of each test, and `readChecks()` in `record.cpp` brings both together. A line counts as lost only if another line in the same test ran. So data that do not fit to the build, a skipped test and a filter cannot cause a false alarm.
+2.0.0 is out (31 December). It names lines with a check that no run reached, although their test ran. `coverage.cpp` reads what `gcov --stdout` or `llvm-cov gcov --stdout` prints, `scan.cpp` finds the checks in the body of each test, and `readChecks()` in `record.cpp` brings both together. A line counts as lost only if another line in the same test ran. So data that do not fit to the build, a skipped test and a filter cannot cause a false alarm.
 
 Why this one: 1.0.0 asks whether a test ran, and this asks whether it checked anything. It needs several jobs for the answer, as everything here does, because an `if` for one system is no loss if another job takes it. The first trial was a script of 40 lines around `gcov`, with two projects of other people. It named 28 lines of 2,689 in one of them, all of them right, among them checks for a locale that the machine does not have. The other candidates were a comparison with an earlier record and builds of Meson. The first is only a difference of two files, and the second a new input without a new answer.
 
@@ -84,17 +84,20 @@ The gate for 2.0.0, 31 December. The code was read from beginning to end with th
 - One test of a template with `corrupt` or a similar word in its name was enough, and no coverage was read at all, because the name was taken for a complaint of `gcov`.
 - `EXPECT_EQ(0, x)` was left out like `EXPECT_TRUE(0)`, which can only fail. The other way round, `EXPECT_FALSE("no")`, `CHECK(!true)` and `EXPECT_TRUE(0 && "no")` were not recognised.
 - A check in a process that the test makes with `fork()` could be listed although it had been reached.
+- On a busy macOS runner of CI the output of `gcov` was empty. `run()` waits for output for 100 ms at a time and then looks whether the program has ended. What the program wrote between these two steps was lost. That is older than 2.0.0. The new test makes the time between them longer.
 - `report` took checks from a record for a file whose hash the record does not have.
 
 New seeds from 2,500,000 on: `checks.py` built 324 projects with GCC 9 to 14 and Clang 15 to 18, with 5,431 checks, and `records.py` compares the checks of several jobs now. All programs in `tests/random` ran and found nothing else. `fuzz.cpp` got a mode for the output of `gcov`, and its record has checks. `harmless.py` works with coverage now, so it also follows `gcov` and `llvm-cov`, and puts a program with that name in their way.
 
 Six projects of other people have been tried, see the README. Each check got a marker in a copy of the project, and the markers were compared with the record. That is done by a script outside of this repository, because it changes the source of the project.
 
+CI passed on Linux, macOS and Windows, with the `gcov` of Xcode too. The commands of the README, apart from `git clone`, were run in an empty directory with a fresh copy of the source. The Action ran in rsNeverRan-example with coverage in the Linux job.
+
 The candidate for 3.0.0 is Python: tests of pytest that are in the source and in no result file of any job. It has to be tried small first, only by reading files, without starting Python. If it turns out not to work, the comparison with an earlier record is next.
 
 1. Try the Visual Studio generator on other people's projects on a Windows computer. Their names must not go into Actions, and there is no such computer to use yet.
 2. Bazel, Meson and Xcode are not planned.
-3. Pass the gate for 2.0.0.
+3. Try the candidate for 3.0.0, and then pass its gate.
 
 Main versions come one after the other, 1.0.0, 2.0.0 and 3.0.0, and each brings one large new feature that somebody who uses the program notices. Corrections, audits and documentation only raise the small numbers. Before each main version:
 
