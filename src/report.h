@@ -21,6 +21,12 @@ struct Entry {
     std::string why;
 };
 
+// A line with a check that no run reached, although its test ran.
+struct LostCheck {
+    std::string file, test, text;
+    int line = 0;
+};
+
 struct Report {
     std::vector<std::string> jobs;
     std::vector<std::string> notes;
@@ -29,6 +35,9 @@ struct Report {
     std::size_t inSource = 0, seen = 0, allowed = 0;
     std::map<std::string, std::size_t> outOfScope;  // doctest and the like
     std::vector<Entry> entries;                     // everything not seen, sorted by file and line
+    std::size_t checked = 0, checksAllowed = 0;     // lines with a check in tests that ran with coverage
+    std::vector<LostCheck> lostChecks;
+    std::vector<std::string> covered;               // the jobs with coverage
     bool strict = false;
 
     std::size_t count(Cause c) const;

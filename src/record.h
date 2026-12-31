@@ -33,6 +33,11 @@ struct RecordedTest {
     std::string evidence;
 };
 
+// Lines with checks of tests that ran, in one source file.
+struct CheckedLines {
+    std::set<int> reached, missed;
+};
+
 struct Record {
     std::string job;
     std::string system;
@@ -45,6 +50,8 @@ struct Record {
     std::vector<std::string> targets;           // CMake targets with compiled objects
     std::map<std::string, std::string> hashes;  // test file -> text hash
     std::vector<RecordedTest> tests;
+    bool hasCoverage = false;
+    std::map<std::string, CheckedLines> checks;  // from the coverage of a run of the tests
 
     Json toJson() const;
     static Record fromJson(const Json& j, const std::string& where);
@@ -58,6 +65,7 @@ struct RecordOptions {
     std::vector<std::string> direct;   // binaries CI starts without CTest
     std::vector<std::string> ctestArgs;
     std::vector<fs::path> logs;        // more logs of CTest than the one in the build directory
+    std::vector<std::string> gcov;     // the program that reads the coverage. Empty: the one of the compiler
     std::chrono::seconds listTimeout{60};
     ScanOptions scan;
 };

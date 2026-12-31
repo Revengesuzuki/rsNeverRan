@@ -19,6 +19,7 @@ constexpr const char* kUsage = R"(rsneverran: find C++ tests that are in no buil
       --job NAME          name of this build in the report
       --config NAME       which configuration, if the build directory has several
       --log FILE          another LastTest.log of CTest, if it ran more than once (repeatable)
+      --gcov PROGRAM      reads the coverage of the build, if not the one of the compiler. For Clang: llvm-cov-18
       --direct NAME       CI starts this test binary without CTest (repeatable)
       --ctest-arg ARG     pass ARG to ctest, for example -L or unit (repeatable)
       --exclude DIR       leave out a directory, named relative to the source (repeatable)
@@ -29,7 +30,8 @@ constexpr const char* kUsage = R"(rsneverran: find C++ tests that are in no buil
       Merge the records and list tests that none of the builds contains.
 
       --allow FILE        accepted tests, one per line, with a reason after #
-      --strict            also fail on tests that skip themselves or are behind #if or a CMake condition
+      --strict            also fail on tests that skip themselves or are behind #if or a CMake condition,
+                          and on checks that no run reached
       --all               print every test, not only the findings
       --json FILE         write the result as JSON
       --github            print GitHub annotations and fill the step summary
@@ -88,7 +90,12 @@ int record(Args a) {
         else if (f == "--job") o.job = a.value();
         else if (f == "--config") o.configuration = a.value();
         else if (f == "--log") o.logs.emplace_back(a.value());
-        else if (f == "--direct") o.direct.push_back(a.value());
+        else if (f == "--gcov") {
+            std::string program = a.value();
+            if (rsnr::fs::path(program).has_parent_path()) program = rsnr::fs::absolute(program).string();
+            o.gcov = {program};
+            if (rsnr::fs::path(program).filename().string().find("llvm-cov") != std::string::npos) o.gcov.push_back("gcov");
+        } else if (f == "--direct") o.direct.push_back(a.value());
         else if (f == "--ctest-arg") o.ctestArgs.push_back(a.value());
         else if (f == "--exclude") o.scan.exclude.push_back(cleanDir(a.value()));
         else if (f == "--include") o.scan.include.push_back(cleanDir(a.value()));
@@ -109,6 +116,11 @@ int record(Args a) {
     std::cout << "recorded " << r.tests.size() << " tests, " << runs << " of them in this build";
     if (skipped) std::cout << ". " << skipped << " more skipped " << (skipped == 1 ? "itself" : "themselves") << " when CTest ran them";
     std::cout << "\n";
+    if (r.hasCoverage) {
+        std::size_t reached = 0, missed = 0;
+        for (const auto& [_, l] : r.checks) reached += l.reached.size(), missed += l.missed.size();
+        std::cout << "in the tests that ran, " << missed << " of " << reached + missed << " lines with a check were never reached\n";
+    }
     if (r.usesCTest && !r.hasLog) std::cout << "CTest has not run here yet, so tests that skip themselves are not noticed\n";
     for (const auto& n : r.notes) std::cout << "note: " << rsnr::printable(n) << "\n";
     return 0;

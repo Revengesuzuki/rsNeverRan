@@ -28,6 +28,7 @@ constexpr std::array<CauseText, 12> kCauses{{
     {Cause::Off, "switched-off", "Switched off in the source or in CTest"},
     {Cause::Unclear, "unclear", "Could not be checked"},
 }};
+constexpr const char* kLostChecks = "Checks that no run with coverage reached, although their test ran";
 const CauseText& text(Cause c) {
     return *std::find_if(kCauses.begin(), kCauses.end(), [&](const CauseText& t) { return t.cause == c; });
 }
@@ -99,8 +100,10 @@ std::vector<Group> groups(const Report& r) {
 
 std::string basicVerdict(const Report& r) {
     const auto n = r.findings(), u = r.count(Cause::Unclear);
+    const std::string lost = r.strict && !r.lostChecks.empty() ? plural(r.lostChecks.size(), "check") + " never reached" : "";
     if (!r.seen && !r.allowed && !r.anyCompiled) return "None of the tests in the source is in a recorded build; check that the tests were built";
-    if (n) return plural(n, "test") + " not in any recorded build" + (u ? "; " + plural(u, "more test") + " could not be checked" : "");
+    if (n) return plural(n, "test") + " not in any recorded build" + (lost.empty() ? "" : "; " + lost) + (u ? "; " + plural(u, "more test") + " could not be checked" : "");
+    if (!lost.empty()) return lost + (u ? "; " + plural(u, "test") + " could not be checked" : "");
     if (u) return "No finding, but " + plural(u, "test") + " could not be checked";
     if (!r.entries.empty()) return "No failure; " + plural(r.entries.size(), "test") + " not in any recorded build for the reasons above";
     return std::string("Every test is in a recorded build") + (r.allowed ? " or in the allow file" : "");
@@ -174,7 +177,7 @@ std::size_t Report::findings() const {
 }
 int Report::exitCode() const {
     if (!seen && !allowed && !anyCompiled) return 2;  // the tests were not built, or there are none
-    if (findings()) return 1;
+    if (findings() || (strict && !lostChecks.empty())) return 1;
     return count(Cause::Unclear) ? 2 : 0;
 }
 
@@ -293,6 +296,29 @@ Report makeReport(const ReportOptions& options) {
         }
         out.entries.push_back(std::move(e));
     }
+    std::map<std::string, CheckedLines> checks;
+    for (std::size_t i = 0; i < records.size(); ++i) {
+        if (records[i].hasCoverage) out.covered.push_back(out.jobs[i]);
+        for (const auto& [file, l] : records[i].checks) {
+            checks[file].reached.insert(l.reached.begin(), l.reached.end());
+            checks[file].missed.insert(l.missed.begin(), l.missed.end());
+        }
+    }
+    for (const auto& [file, l] : checks) {
+        std::set<int> lines = l.reached;
+        lines.insert(l.missed.begin(), l.missed.end());
+        out.checked += lines.size();
+        const auto f = tree.files.find(file);
+        if (f == tree.files.end()) continue;
+        for (const auto& c : f->second.checks) {
+            if (l.reached.count(c.line) || !lines.erase(c.line)) continue;  // of several in one line the first
+            const std::string test = f->second.tests.at(c.test).fullName();
+            bool allowed = false;
+            for (auto& a : allow) if (wildcardMatch(a.file, file) && wildcardMatch(a.name, test)) allowed = a.used = true;
+            if (allowed) ++out.checksAllowed;
+            else out.lostChecks.push_back({file, test, c.text, c.line});
+        }
+    }
     for (const auto& a : allow)
         if (!a.used) out.notes.push_back(options.allowFile.string() + ":" + std::to_string(a.line) + " matches nothing any more");
     return out;
@@ -308,6 +334,11 @@ std::string asText(const Report& r, bool all) {
     row(r.seen, "in at least one recorded build");
     if (r.allowed) row(r.allowed, "in the allow file");
     for (const auto& c : kCauses) if (auto n = r.count(c.cause)) row(n, std::string(c.title) + (isFinding(c.cause, r.strict) ? "" : c.cause == Cause::Unclear ? "" : " (not a failure)"));
+    if (!r.covered.empty()) {
+        row(r.checked, "lines with a check, in tests that ran with coverage");
+        if (r.checksAllowed) row(r.checksAllowed, "never reached, but in the allow file");
+        if (!r.lostChecks.empty()) row(r.lostChecks.size(), std::string(kLostChecks) + (r.strict ? "" : " (not a failure)"));
+    }
     o << "\n";
 
     const auto gs = groups(r);
@@ -324,8 +355,22 @@ std::string asText(const Report& r, bool all) {
             o << "      line " << e->test.line << "  " << printable(e->test.name) << "\n";
         }
     }
-    if (!gs.empty() && hidden != r.entries.size()) o << "\n";
+    const bool showChecks = !r.lostChecks.empty() && (all || r.strict);
+    if (showChecks) {
+        o << kLostChecks << "\n";
+        std::size_t shown = 0;
+        for (std::size_t i = 0; i < r.lostChecks.size(); ++i) {
+            const auto& c = r.lostChecks[i];
+            const bool newTest = i == 0 || r.lostChecks[i - 1].file != c.file || r.lostChecks[i - 1].test != c.test;
+            if (!all && newTest && shown >= 20) { o << "  and " << r.lostChecks.size() - i << " more\n"; break; }
+            if (newTest) o << "  " << printable(c.file) << "  " << printable(c.test) << "\n";
+            o << "      line " << c.line << "  " << printable(c.text) << "\n";
+            ++shown;
+        }
+    }
+    if ((!gs.empty() && hidden != r.entries.size()) || showChecks) o << "\n";
     if (hidden) o << plural(hidden, "test") << " in the groups marked \"not a failure\"; --all lists them.\n";
+    if (!r.lostChecks.empty() && !showChecks) o << plural(r.lostChecks.size(), "check") << " that no run reached; --all lists " << (r.lostChecks.size() == 1 ? "it" : "them") << ".\n";
     for (const auto& [f, n] : r.outOfScope) o << "Not checked: " << plural(n, "test macro") << ", " << f << ".\n";
     if (!r.skippedDirs.empty()) {
         o << "Skipped as third-party code or ignored by Git:";
@@ -350,6 +395,14 @@ std::string asMarkdown(const Report& r) {
             o << "| " << g.tests.size() << " | " << mdEscape(g.file) << " | " << (isFinding(g.cause, r.strict) ? "**" : "") << text(g.cause).title << (isFinding(g.cause, r.strict) ? "**" : "") << " | " << mdEscape(g.why) << " |\n";
         }
     }
+    if (!r.lostChecks.empty()) {
+        o << "\n" << kLostChecks << ": " << r.lostChecks.size() << " of " << r.checked << " lines.\n\n| Test | Check |\n|---|---|\n";
+        std::size_t n = 0;
+        for (const auto& c : r.lostChecks) {
+            if (n++ == 100) { o << "\nOnly the first 100 are shown.\n"; break; }
+            o << "| " << mdEscape(c.test) << " | " << mdEscape(c.file) << ":" << c.line << " " << mdEscape(c.text) << " |\n";
+        }
+    }
     for (const auto& [f, n] : r.outOfScope) o << "\nNot checked: " << plural(n, "test macro") << ", " << f << ".\n";
     for (const auto& n : r.notes) o << "\nNote: " << mdEscape(n) << "\n";
     return o.str();
@@ -363,6 +416,13 @@ std::string asAnnotations(const Report& r) {
         o << (bad ? "::error" : "::warning") << " file=" << escapeProperty(g.file) << ",line=" << g.tests.front()->test.line << ",title=" << escapeProperty(plural(g.tests.size(), "test") + (bad ? " not in any recorded build" : " could not be checked"))
           << "::" << escapeAnnotation(std::string(text(g.cause).title) + ": " + g.why) << "\n";
     }
+    if (r.strict)
+        for (std::size_t i = 0; i < r.lostChecks.size(); ++i) {
+            const auto& c = r.lostChecks[i];
+            if (i > 0 && r.lostChecks[i - 1].file == c.file) continue;
+            const auto n = std::count_if(r.lostChecks.begin(), r.lostChecks.end(), [&](const LostCheck& x) { return x.file == c.file; });
+            o << "::error file=" << escapeProperty(c.file) << ",line=" << c.line << ",title=" << escapeProperty(plural(static_cast<std::size_t>(n), "check") + " never reached") << "::" << escapeAnnotation(c.test + ": " + c.text) << "\n";
+        }
     return o.str();
 }
 
@@ -388,6 +448,23 @@ Json asJson(const Report& r) {
     j.set("allowed", r.allowed);
     j.set("findings", r.findings());
     j.set("not_seen", std::move(e));
+    if (!r.covered.empty()) {
+        Json lost = Json::array(), with = Json::array(), checks = Json::object();
+        for (const auto& c : r.lostChecks) {
+            Json o = Json::object();
+            o.set("file", validUtf8(c.file));
+            o.set("line", c.line);
+            o.set("test", validUtf8(c.test));
+            o.set("text", validUtf8(c.text));
+            lost.push(std::move(o));
+        }
+        for (const auto& x : r.covered) with.push(validUtf8(x));
+        checks.set("jobs", std::move(with));
+        checks.set("lines", r.checked);
+        checks.set("allowed", r.checksAllowed);
+        checks.set("not_reached", std::move(lost));
+        j.set("checks", std::move(checks));
+    }
     return j;
 }
 
