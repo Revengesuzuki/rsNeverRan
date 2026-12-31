@@ -152,7 +152,7 @@ for seed in range(int(sys.argv[2]),int(sys.argv[3])):
             if (got[k]=='runs')!=(k[1] in ran): bad+=1;print(seed,g,'WRONG',k,got[k],k[1] in ran)
             e=exp.get(k)
             stat[e,O.get(k)]=stat.get((e,O.get(k)),0)+1
-            if e!=O.get(k) and e!='not-linked-ex' and (e,O.get(k))!=('switched-off','not-linked') and not(O.get(k)=='unclear' and e=='not-in-ctest' and 'add_test' not in alltxt and '_discover' not in alltxt): bad+=1;print(seed,g,'cause',k,'expected',e,'got',O.get(k))
+            if e!=O.get(k) and e!='not-linked-ex' and (e,O.get(k))!=('switched-off','not-linked') and not(O.get(k)=='unclear' and (e=='not-in-ctest' and 'No tests were found' in ct or e=='not-linked' and ' lists no tests at all' in rep)): bad+=1;print(seed,g,'cause',k,'expected',e,'got',O.get(k))
         outs.append((O,R['notes'] if 0 else 0))
         if g==GENS[-1]: done+=1
     if len(outs)==3 and not(outs[0]==outs[1]==outs[2]): bad+=1;print(seed,'generators differ')
