@@ -56,6 +56,8 @@ What each version changed is in [CHANGELOG.md](CHANGELOG.md).
 
 0.6.9 brings what the third audit found, again with a failing test for each error. Two guards in `build_make.cpp` that no test had noticed have one now: a recipe line with nothing but a tab, and empty names in a list of headers.
 
+The programs that make random input for the audits are in `tests/random`, each with its call in the first lines. They run on Linux, only by hand and not in CI. A new audit should take new seeds.
+
 To run the whole suite, choose `all` and enter `.` as the name. Without the `.`, a run for `windows` leaves out the tests with Visual Studio's generator.
 
 1. Try the Visual Studio generator on other people's projects on a Windows computer. Their names must not go into Actions, and there is no such computer to use yet.
