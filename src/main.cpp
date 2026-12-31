@@ -107,7 +107,7 @@ int record(Args a) {
     std::size_t runs = 0, skipped = 0;
     for (const auto& t : r.tests) runs += t.state == rsnr::State::Runs, skipped += t.state == rsnr::State::Skipped;
     std::cout << "recorded " << r.tests.size() << " tests, " << runs << " of them in this build";
-    if (skipped) std::cout << ". " << skipped << " more skipped themselves when CTest ran them";
+    if (skipped) std::cout << ". " << skipped << " more skipped " << (skipped == 1 ? "itself" : "themselves") << " when CTest ran them";
     std::cout << "\n";
     if (r.usesCTest && !r.hasLog) std::cout << "CTest has not run here yet, so tests that skip themselves are not noticed\n";
     for (const auto& n : r.notes) std::cout << "note: " << rsnr::printable(n) << "\n";
