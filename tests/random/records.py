@@ -73,7 +73,7 @@ for seed in range(int(sys.argv[2]),int(sys.argv[3])):
         if not known: unk+=1;continue
         b=min(ST.index(t['state']) for t in known)
         st=ST[b]
-        any_c|=b<6
+        any_c|=b<ST.index('not-built')
         if st=='runs': seen+=1;continue
         hit=False
         for R in rules:
