@@ -1536,7 +1536,17 @@ private:
     // Is this the file that a program names? The path of one may be the end of that of another.
     bool isFile(const std::string& file, const std::string& listed) {
         const std::string there = insideTree(slashes(listed));
-        return compiled_.count(there) ? there == file : samePath(file, listed);
+        return isHere(listed) ? there == file : samePath(file, listed);
+    }
+    // Is the file where the program says? If not, it was built from somewhere else, and only the end of the path counts.
+    bool isHere(const std::string& listed) {
+        const auto [it, isNew] = here_.try_emplace(listed);
+        if (isNew) {
+            const std::string there = insideTree(slashes(listed));
+            std::error_code ec;
+            it->second = !there.empty() && (compiled_.count(there) || fs::is_regular_file(source_ / there, ec));
+        }
+        return it->second;
     }
 
     // Every file that includes this one, directly or through others.
@@ -1613,7 +1623,7 @@ private:
             const bool here = l.line >= t.line && l.line <= t.endLine;
             if (here && isFile(t.file, l.file)) return !isOfNeighbour(t, l, listed);
             // Letters outside ASCII reach the list in another encoding, or as question marks.
-            if (here && !compiled_.count(insideTree(slashes(l.file))) && samePath(asciiOnly(t.file), asciiOnly(l.file)) && asciiOnly(listed) == asciiOnly(g ? t.fullName() : t.name)) return true;
+            if (here && !isHere(l.file) && samePath(asciiOnly(t.file), asciiOnly(l.file)) && asciiOnly(listed) == asciiOnly(g ? t.fullName() : t.name)) return true;
             // doctest reports the line, and the file, that instantiates a template.
             if (t.framework == Framework::Doctest && t.needsInstance()) return (startsWith(listed, t.name + "<") || startsWith(listed, "  " + t.name + "<")) && mayHold(b, t.file);
             // Older GoogleTest reports the INSTANTIATE line for TEST_P.
@@ -1710,6 +1720,7 @@ private:
     std::map<std::string, std::pair<std::string, bool>> library_;    // object -> library, is it static
     std::set<std::string> missing_;                                   // programs that were not built
     std::map<std::string, std::string> notBuilt_;                    // source file -> missing object
+    std::map<std::string, bool> here_;                               // files that programs name
     std::map<std::string, std::string> pathCache_, byFoldedName_, bytes_;
     std::map<std::string, std::vector<std::string>> includers_;
     std::map<std::string, std::vector<const SourceTest*>> catchByName_;
