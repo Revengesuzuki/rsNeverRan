@@ -27,7 +27,7 @@ elif FR=='catch':
     def args(r):
         a=[]
         for _ in range(r.choice([0,1,1,1,2,3])):
-            a+=r.choice([lambda:[spec(r)]]*5+[lambda:r.choice([['-r','compact'],['--reporter=compact'],['--order','lex'],['--order=decl'],['--rng-seed','3'],['-a'],['-s'],['-#'],['--warn','NoAssertions'],['-d','yes'],['--colour-mode','none'],['-v','quiet'],['--list-tags'],['--list-tests'],['-h'],['-?'],['-f',W+'/ff%d'%r.randrange(2)],['--shard-count','2','--order','decl'],['--shard-count','2','--shard-index','1','--order','decl'],['-x','2'],['-b'],['-c','sec'],['--allow-running-no-tests'],['--skip-benchmarks'],['-i'],['--benchmark-samples','1'],['--min-duration','1'],['--verbosity=quiet'],['--no-such'],['--use-colour','no'],['[#t]'],['-o',W+'/oo']])])()
+            a+=r.choice([lambda:[spec(r)]]*5+[lambda:r.choice([['-r','compact'],['--reporter=compact'],['--order','lex'],['--order=decl'],['--rng-seed','3'],['-a'],['-s'],['-#'],['--warn','NoAssertions'],['-d','yes'],['--colour-mode','none'],['-v','quiet'],['--list-tags'],['--list-tests'],['-h'],['-?'],['-f',W+'/ff%d'%r.randrange(2)],['--shard-count','2','--order','decl'],['--shard-count','2','--shard-index','1','--order','decl'],['-x','2'],['-b'],['-c','sec'],['--allow-running-no-tests'],['--skip-benchmarks'],['-i'],['--benchmark-samples','1'],['--min-duration','1'],['--verbosity=quiet'],['--no-such'],['--use-colour','no'],['-sr','compact'],['-r:compact'],['-bax','3'],['-so',W+'/oo'],['--order:lex'],['-ed','no'],['-av','high'],['-p','c:x'],['-g','0'],['[#t]'],['-o',W+'/oo']])])()
         return a
     def en(r): return {}
     for i,t in enumerate(['one\n[y]\n','"one, two"\n\n[z]']): open(W+'/ff%d'%i,'w').write(t)
@@ -39,7 +39,7 @@ elif FR=='doctest':
     def args(r):
         a=[]
         for _ in range(r.choice([0,1,1,2,3])):
-            a.append(r.choice([lambda:'-%s%s=%s'%(r.choice(['','-','-dt-','dt-']),r.choice(['tc','test-case','tce','test-case-exclude','ts','tse','sf','sfe','test-suite']),val(r))]*4+[lambda:r.choice(['-cs=true','--case-sensitive','-ns','--no-skip=1','-ns=0','-ob=name','-f=2','-l=3','--first=2','--last=1','-c','-ltc','-nr','--no-run=0','-h','-v','--version','-s','-d','-nc=1','x','-q','-lr','--exit','-rs=3','-ob=rand','-sc=x','-aa=1','--count','-nt'])])())
+            a.append(r.choice([lambda:'-%s%s=%s'%(r.choice(['','-','-dt-','dt-']),r.choice(['tc','test-case','tce','test-case-exclude','ts','tse','sf','sfe','test-suite']),val(r))]*4+[lambda:r.choice(['-cs=true','--case-sensitive','-ns','--no-skip=1','-ns=0','-ob=name','-f=2','-l=3','--first=2','--last=1','-c','-ltc','-nr','--no-run=0','-h','-v','--version','-s','-d','-nc=1','x','-q','-lr','--exit','-rs=3','-ob=rand','-tc=one -ts=s1','-sc=x','-aa=1','--count','-nt'])])())
         return a
     def en(r): return {}
 else:
@@ -67,7 +67,7 @@ BOOST_AUTO_TEST_SUITE_END()
     def args(r):
         a=[]
         for _ in range(r.choice([0,1,1,2])):
-            f=flt(r);a+=r.choice([lambda:['--run_test='+f],lambda:['--run_test',f],lambda:['-t',f],lambda:['-t'+f],lambda:['--run='+f],lambda:r.choice([['--log_level=all'],['-l','all'],['--random'],['--report_level=no'],['--list_content'],['--list_content=HRF'],['--help'],['--','--run_test=one'],['--catch_system_errors=no'],['-r','no'],['--color_output=no'],['--version'],['-x']])])()
+            f=flt(r);a+=r.choice([lambda:['--run_test='+f],lambda:['--run_test',f],lambda:['-t',f],lambda:['-t'+f],lambda:['--run='+f],lambda:['--run',f],lambda:['--r='+f],lambda:r.choice([['--log_level=all'],['--log_level','all'],['--log_l=all'],['--report_l','no'],['-l','all'],['--random'],['--report_level=no'],['--list_content'],['--list_content=HRF'],['--help'],['--','--run_test=one'],['--catch_system_errors=no'],['-r','no'],['--color_output=no'],['--version'],['-x']])])()
         return a
     def en(r): return {'BOOST_TEST_RUN_FILTERS':flt(r)} if r.random()<.2 else {}
 open(S+'/t.cpp','w').write(src);open(S+'/CMakeLists.txt','w').write('cmake_minimum_required(VERSION 3.20)\nproject(p CXX)\nset(CMAKE_CXX_STANDARD 17)\nenable_testing()\n%s\nadd_executable(t t.cpp)\ntarget_link_libraries(t %s)\nadd_test(NAME t COMMAND t)\n'%(pk,L))

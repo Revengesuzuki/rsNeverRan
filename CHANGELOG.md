@@ -1,5 +1,26 @@
 # Changes
 
+## 0.6.11 (31 December 2026)
+
+A fourth audit read all of the code again. It also tried random projects in which a file belongs to several programs, files and tests share their names, and programs mix frameworks, with `--direct`, `--ctest-arg`, `--config`, `--include` and `--exclude`. Each of these errors has a test that failed before.
+
+Tests that never ran were called started:
+
+- if a file ends the path of another one, as `util/x_test.cpp` does with `lib/util/x_test.cpp`, and both have a test in the same line or a Catch2 test with the same name,
+- if a test in another program has the same name, with Catch2 before version 3, doctest before 2.3.6, and `TEST_P` in old versions of GoogleTest.
+
+Tests were reported although they run:
+
+- with short options of Catch2 in one word, as in `-sr compact`, and with `--shard-count:2`, where a `:` stands for the `=`,
+- with the options `-p`, `-g` and `--premature-exit-guard-file` of newer versions of Catch2.
+
+And the rest:
+
+- In a file with a byte order mark the first line was not read. If that line includes the framework and nothing compiles the file, its tests were "Not checked" and the exit code was 0. In a CMake file, a `project()` or `if()` in the first line was overlooked.
+- A line in a CMake file that begins with `if` inside a string, or has a tab after the `if`, was read wrongly.
+- `--include third_party/mine` had no effect, because `third_party` was left out as a whole.
+- If a name for `--direct` fits several programs, all their tests count as started. The record has a note about that now.
+
 ## 0.6.10 (31 December 2026)
 
 This version changes only the Action. If you use it, update to `v0.6.10`.

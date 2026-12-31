@@ -480,7 +480,7 @@ std::vector<std::string> includersOf(const SourceTree& tree, const std::string& 
     return v;
 }
 
-ScannedFile scanText(const std::string& file, std::string_view text) { return Scanner(file, text).go(); }
+ScannedFile scanText(const std::string& file, std::string_view text) { return Scanner(file, withoutByteOrderMark(text)).go(); }
 
 std::size_t SourceTree::testCount(Framework f) const {
     std::size_t n = 0;
@@ -495,18 +495,21 @@ SourceTree scanTree(const fs::path& root, const ScanOptions& options) {
     const std::set<std::string> keep(options.include.begin(), options.include.end());
     std::set<std::string> modules;
     for (auto& m : submodulePaths(root)) modules.insert(m);
+    std::set<std::string> partly;  // skipped directories with one inside that is asked for
     const std::set<std::string> ignored = options.guessVendored ? ignoredByGit(root) : std::set<std::string>{};
 
     for (auto it = fs::recursive_directory_iterator(root, fs::directory_options::skip_permission_denied); it != fs::recursive_directory_iterator(); ++it) {
         const auto rel = it->path().lexically_relative(root).generic_string();
+        const bool inSkipped = partly.count(rel.substr(0, std::min(rel.rfind('/'), rel.size())));
         if (it->is_symlink()) {
             if (it->is_directory()) it.disable_recursion_pending();
             continue;
         }
         if (it->is_directory()) {
             const auto name = it->path().filename().string();
-            const bool foreign = options.guessVendored && (modules.count(rel) || (vendoredName(name) && !ownTestsInFrameworkDir(it->path())));
+            const bool foreign = inSkipped || (options.guessVendored && (modules.count(rel) || (vendoredName(name) && !ownTestsInFrameworkDir(it->path()))));
             if (name == ".git" || it->path() == options.skip || fs::exists(it->path() / "CMakeCache.txt")) it.disable_recursion_pending();
+            else if ((foreign || ignored.count(rel)) && !keep.count(rel) && !drop.count(rel) && std::any_of(keep.begin(), keep.end(), [&](const std::string& k) { return startsWith(k, rel + "/"); })) partly.insert(rel);
             else if (ignored.count(rel) && !keep.count(rel) && !drop.count(rel) && !foreign) {
                 if (holdsCxx(it->path())) tree.skippedDirs.push_back(rel);
                 it.disable_recursion_pending();
@@ -516,7 +519,7 @@ SourceTree scanTree(const fs::path& root, const ScanOptions& options) {
             }
             continue;
         }
-        if (!it->is_regular_file() || !cxxFile(it->path())) continue;
+        if (inSkipped || !it->is_regular_file() || !cxxFile(it->path())) continue;
         const std::string text = readFile(it->path());
         ScannedFile f = scanText(rel, text);
         if (!f.tests.empty()) f.hash = textHash(text);
