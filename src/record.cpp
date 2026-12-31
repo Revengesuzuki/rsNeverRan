@@ -1555,6 +1555,7 @@ private:
             LineCounts of;
             std::string why = readGcov(said.out, build_, of);
             if (why.empty() && said.code != 0) why = splitLines(said.out).empty() ? "exit code " + std::to_string(said.code) : splitLines(said.out).front();
+            if (why.empty() && of.empty()) why = "nothing";
             if (!why.empty()) { wrong = gcov[0] + " says: " + brief(why) + ". It has to be of the version of the compiler. Name another one with --gcov"; skip(); continue; }
             for (const auto& [file, counts] : of)
                 if (const auto rel = insideTree(file); tree_.files.count(rel)) for (const auto& [n, yes] : counts) covered_[rel][n] |= yes;
