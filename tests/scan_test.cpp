@@ -3,6 +3,8 @@
 
 #include <gtest/gtest.h>
 
+#include <chrono>
+
 #include "temp_dir.h"
 
 using namespace rsnr;
@@ -229,13 +231,13 @@ TEST(Lexer, SkipsWhatIsNoCode) {
     EXPECT_EQ(found("auto a = R\"x(\n)\" TEST_CASE(\"no\")\n)x\";\nTEST_CASE(\"a\") {}\n"), V{"a@4"});
     EXPECT_EQ(found("auto a = u8R\"--(TEST_CASE(\"no\"))--\", LR\"(\")\", b = FOR\"(\"; TEST_CASE(\"a\") {}\n"), V{"a@1"}) << "FOR is no prefix";
     EXPECT_EQ(found("char c = '\"'; char d = '\\''; char e = L'\"';\nTEST_CASE(\"a\") {}\n"), V{"a@2"});
-    EXPECT_EQ(found("int n = 1'000'000 + 0xAB'CD; TEST_CASE(\"a\") {} // TEST_CASE(\"no\")\n/* TEST_CASE(\"no\")\n*/ TEST_CASE(\"b\") {}\n"), (V{"a@1", "b@3"}));
-    EXPECT_EQ(found("// one \\\nTEST_CASE(\"no\")\n// two \\\r\nTEST_CASE(\"no\")\r\nTEST_CASE(\"a\") {}\r\n"), V{"a@5"});
+    EXPECT_EQ(found("int n = 1'000'000 + 0xAB'CD; TEST_CASE(\"a\") {} // TEST_CASE(\"no\") {}\n/* TEST_CASE(\"no\") {}\n*/ TEST_CASE(\"b\") {}\n"), (V{"a@1", "b@3"}));
+    EXPECT_EQ(found("// one \\\nTEST_CASE(\"no\") {}\n// two \\\r\nTEST_CASE(\"no\") {}\r\nTEST_CASE(\"a\") {}\r\n"), V{"a@5"});
     EXPECT_EQ(found("auto s = \"TEST_CASE(\\\"no\\\")\"; TEST_CASE(\"a\") {}\n"), V{"a@1"});
-    EXPECT_EQ(found("NOT_A_TEST_CASE(\"no\")\nTEST_CASES(\"no\")\nTEST_CASE\n  (\n\"a\"\n, \"[x]\") {}\n"), V{"a@3 [x]"});
+    EXPECT_EQ(found("NOT_A_TEST_CASE(\"no\") {}\nTEST_CASES(\"no\")\nTEST_CASE\n  (\n\"a\"\n, \"[x]\") {}\n"), V{"a@3 [x]"});
     EXPECT_EQ(found("TEST_CASE(\"open"), V{});
-    EXPECT_EQ(found("R\"(never closed TEST_CASE(\"no\")"), V{});
-    EXPECT_EQ(found("/* never closed TEST_CASE(\"no\")"), V{});
+    EXPECT_EQ(found("R\"(never closed TEST_CASE(\"no\") {}"), V{});
+    EXPECT_EQ(found("/* never closed TEST_CASE(\"no\") {}"), V{});
 }
 
 TEST(Lexer, ReadsNamesAsTheCompilerDoes) {
@@ -253,6 +255,19 @@ TEST(Lexer, KnowsTheInnermostGuard) {
               (V{"b@3 3:#ifdef B", "not b@5 5:#else of #ifdef B", "a@7 2:#if A", "c@10 9:#elif C &&    D", "none@12 12:#else of #elif C &&    D", "free@14", "too many@16"}));
     EXPECT_EQ(found("int x; # if A\nTEST_CASE(\"a\") {}\n"), V{"a@2"}) << "not at the start of a line";
     EXPECT_EQ(found("  /* c */ #if A\nTEST_CASE(\"a\") {}\n#elifdef B\nTEST_CASE(\"b\") {}\n"), (V{"a@2 2:#if A", "b@4 4:#elifdef B"}));
+}
+
+// None of these is C++, but reading it must not take for ever or all memory.
+TEST(Lexer, OddTextStaysCheap) {
+    std::string digits = "int n = 1", others = "#if A\n";
+    for (int i = 0; i < 300'000; ++i) digits += "'1";
+    for (int i = 0; i < 30'000; ++i) others += "#else\n";
+    const auto before = std::chrono::steady_clock::now();
+    EXPECT_EQ(found(digits + ";\nTEST_CASE(\"a\") {}\n"), std::vector<std::string>{"a@2"});
+    EXPECT_EQ(found(others + "TEST_CASE(\"a\") {}\n"), std::vector<std::string>{"a@30002 30002:#else of #if A"});
+    EXPECT_LT(std::chrono::steady_clock::now() - before, std::chrono::seconds(5));
+    const auto cut = found("#if " + std::string(5000, 'A') + "\nTEST_CASE(\"a\") {}\n").at(0);
+    EXPECT_LT(cut.size(), 400u);
 }
 
 TEST(Lexer, WildcardsMatchLikeInAShell) {

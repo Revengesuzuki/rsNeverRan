@@ -3,6 +3,7 @@
 
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <optional>
 
 #include "buildfiles.h"
@@ -156,6 +157,45 @@ TEST_F(Merge, AnnotationsEscapeWorkflowCommands) {
     const auto r = report({record("linux", State::NotLinked, "50%\n::error::x")});
     EXPECT_EQ(asAnnotations(r), "::error file=t.cpp,line=2,title=1 test not in any recorded build::Compiled, but missing from the test binary: 50%25%0A::error::x\n");
 }
+
+TEST_F(Merge, AnnotationsHaveNoControlCharacters) {
+    const auto all = asAnnotations(report({record("linux", State::NotLinked, "a\x1B[31mb\xC2\x9B" "1mc\x7F")}));
+    for (const std::string bad : {"\x1B", "\xC2\x9B", "\x7F"}) EXPECT_EQ(all.find(bad), std::string::npos) << all;
+    EXPECT_NE(all.find("a?[31mb?1mc?"), std::string::npos) << all;
+}
+
+TEST_F(Merge, TheJsonIsValidUtf8) {
+    const auto all = asJson(report({record("linux", State::NotLinked, "f\xFCr \xE2\x82 \xE2\x82\xAC \xC0\xAF \xED\xA0\x80 \xF0\x9F\x98\x80")})).dump();
+    EXPECT_NE(all.find("f\xEF\xBF\xBDr "), std::string::npos) << all;
+    for (const std::string bad : {"\xFC", "\xE2\x82 ", "\xC0", "\xED"}) EXPECT_EQ(all.find(bad), std::string::npos) << all;
+    for (const std::string good : {" \xE2\x82\xAC ", " \xF0\x9F\x98\x80"}) EXPECT_NE(all.find(good), std::string::npos) << all;
+}
+
+TEST_F(Merge, ManyFilesTakeNoLongTime) {
+    Record r;
+    r.hashes["t.cpp"] = textHash(source);
+    for (int i = 0; i < 60'000; ++i) r.tests.push_back({"a/long/directory/for/every/one/of/them/t" + std::to_string(i) + ".cpp", 2, "A.B", Framework::GoogleTest, State::NotLinked, "why"});
+    writeFile(dir.path() / "r.json", r.toJson().dump());
+    const auto rep = report({dir.path() / "r.json"});
+    const auto before = std::chrono::steady_clock::now();
+    EXPECT_GT(asText(rep, false).size() + asAnnotations(rep).size(), 100'000u);
+    EXPECT_LT(std::chrono::steady_clock::now() - before, std::chrono::seconds(10));
+}
+
+#ifndef _WIN32
+// Every word of a build file is kept, but not the whole line and condition with each of them.
+TEST_F(Merge, OddBuildFilesFitIntoMemory) {
+    std::string words, elses;
+    for (int i = 0; i < 400'000; ++i) words += "abcd ef/ ";
+    for (int i = 0; i < 60'000; ++i) elses += "else()\n";
+    dir.write("CMakeLists.txt", "# " + words + "\nif(" + std::string(450, 'A') + ")\nset(X " + words + ")\nendif()\n");
+    dir.write("a/CMakeLists.txt", "if(A)\n" + elses);
+    record("linux", State::NotCompiled);
+    const auto r = run({"sh", "-c", "ulimit -v 2500000; exec \"$0\" report --source . linux.json", RSNR_PROGRAM}, dir.path(), std::chrono::seconds(60), {}, true);
+    EXPECT_EQ(r.code, 2) << r.out.substr(0, 500);
+    EXPECT_NE(r.out.find("tests in the source"), r.out.npos) << r.out.substr(0, 500);
+}
+#endif
 
 TEST_F(Merge, FileIncludedByAnotherSourceFollowsThatFile) {
     dir.write("all.cpp", "#include \"t.cpp\"\n");

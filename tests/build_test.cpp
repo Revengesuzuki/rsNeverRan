@@ -1107,6 +1107,98 @@ TEST_P(OneGenerator, OverwritesNothingButItsOwnFiles) {
     EXPECT_EQ(exit({"record", "--build", "b", "-o", "out.json"}), 2) << "a report is no record";
 }
 
+#ifdef RSNR_HAVE_CATCH2
+// The program may be named in another word, or in the beginning of another name.
+TEST_P(OneGenerator, FindsTheProgramInACommandThatNamesItTwice) {
+    cmakeLists("add_executable(t t.cpp)\ntarget_link_libraries(t Catch2::Catch2WithMain)\nadd_test(NAME t COMMAND t)\n", "Catch2 3 REQUIRED");
+    write("t.cpp", "#include <catch2/catch_test_macros.hpp>\nTEST_CASE(\"one\") {}\n");
+    if (!fs::exists("/usr/bin/env")) GTEST_SKIP();
+    ASSERT_TRUE(configure() && make());
+    for (const std::string& command : {"\"/usr/bin/env\" \"LOG=" + built("t") + ".log\" \"" + built("t") + "\"", "\"/bin/sh\" \"-c\" \"" + built("t") + "_before; " + built("t") + "\""}) {
+        dir.write("b/CTestTestfile.cmake", "add_test(x " + command + ")\n");
+        ASSERT_EQ(record(), 0);
+        EXPECT_EQ(report(), 0) << command << text;
+    }
+}
+
+// Its own main() does not pass the arguments on.
+TEST_P(OneGenerator, AProgramThatCannotListIsStartedOnce) {
+    cmakeLists("add_executable(t t.cpp)\ntarget_link_libraries(t Catch2::Catch2)\nadd_test(NAME t COMMAND t)\n", "Catch2 3 REQUIRED");
+    write("t.cpp", "#include <catch2/catch_session.hpp>\n#include <catch2/catch_test_macros.hpp>\n#include <fstream>\nTEST_CASE(\"one\") { std::ofstream(\"ran\", std::ios::app) << \"x\"; }\nint main() { return Catch::Session().run(); }\n");
+    ASSERT_TRUE(configure() && make());
+    ASSERT_EQ(record(), 0);
+    EXPECT_EQ(readFile(fs::path(built("t")).parent_path() / "ran"), "x");
+    EXPECT_NE(said.find("it ran its tests instead of listing them"), said.npos) << said;
+    EXPECT_EQ(report(), 2);
+}
+#endif
+
+// ctest empties it even when it only lists.
+TEST_P(OneGenerator, LeavesTheLogOfTheLastTestRunAlone) {
+    cmakeLists("add_executable(t t.cpp)\ntarget_link_libraries(t GTest::gtest_main)\nadd_test(NAME t COMMAND t)\n");
+    write("t.cpp", gtest("TEST(A, One) {}\n"));
+    ASSERT_TRUE(configure() && make());
+    ASSERT_EQ(record(), 0);
+    EXPECT_FALSE(fs::exists(dir.path() / "b/Testing/Temporary/LastTest.log"));
+    dir.write("b/Testing/Temporary/LastTest.log", "what failed\n");
+    ASSERT_EQ(record(), 0);
+    EXPECT_EQ(readFile(dir.path() / "b/Testing/Temporary/LastTest.log"), "what failed\n");
+}
+
+TEST_P(OneGenerator, ATimeoutIsANumberOfSeconds) {
+    for (const std::string t : {"5m", "", "0", "-1", "9999999999", " 5"}) {
+        const auto r = run({RSNR_PROGRAM, "record", "--build", "no", "-o", "r.json", "--timeout", t}, dir.path(), std::chrono::seconds(60), {}, true);
+        EXPECT_NE(r.out.find("--timeout needs"), r.out.npos) << t << ": " << r.out;
+    }
+    EXPECT_NE(run({RSNR_PROGRAM, "record", "--build", "no", "-o", "r.json", "--timeout", "5"}, dir.path(), std::chrono::seconds(60), {}, true).out.find("no build directory"), std::string::npos);
+}
+
+#ifndef _WIN32
+// On Windows the job object does it.
+TEST_P(OneGenerator, AnInterruptStopsTheTestProgramToo) {
+    cmakeLists("add_executable(t t.cpp)\ntarget_link_libraries(t GTest::gtest)\nadd_test(NAME t COMMAND t)\n");
+    write("t.cpp", gtest("#include <fstream>\n#include <unistd.h>\nTEST(A, One) {}\nint main() { std::ofstream(\"pid\") << getpid() << std::endl; sleep(60); }\n"));
+    ASSERT_TRUE(configure() && make());
+    const std::string pid = (dir.path() / "b/pid").string();
+    const auto r = run({"sh", "-c", "\"$0\" record --build b -o r.json & while [ ! -s \"$1\" ]; do sleep 0.1; done; kill -TERM $!; wait $!; sleep 0.5; ps -o stat= -p $(cat \"$1\") | grep -v Z; kill -9 $(cat \"$1\") 2> /dev/null", RSNR_PROGRAM, pid}, dir.path(), std::chrono::seconds(50));
+    EXPECT_FALSE(r.timedOut);
+    EXPECT_EQ(r.out, "");
+}
+#endif
+
+// A list of Boost.Test in which a suite is inside itself, and one with many ways through the dependencies.
+TEST_P(OneGenerator, OddListsOfBoostTestEnd) {
+    cmakeLists("add_executable(t t.cpp)\nadd_test(NAME t COMMAND t)\n");
+    write("t.cpp", R"(#include <cstdio>
+#include <cstdlib>
+#define BOOST_AUTO_TEST_CASE(n) void n()
+BOOST_AUTO_TEST_CASE(one) {}
+int main() {
+  std::puts("digraph G {");
+  auto unit = [](int i) { std::printf("tu%d[shape=box,color=green,label=\"%s%d|t.cpp(4)\"];\n", i, i == 3 ? "one" : "u", i); };
+  if (std::getenv("LOOP")) {
+    for (int i = 1; i < 4; ++i) unit(i);
+    std::puts("tu1 -> tu2;\ntu2 -> tu1;\ntu2 -> tu3;");
+  } else {
+    unit(1);
+    for (int i = 2; i < 80; ++i) { unit(i); std::printf("tu1 -> tu%d;\n", i); }
+    for (int i = 2; i < 78; ++i) for (int k = 1; k < 3; ++k) std::printf("tu%d -> tu%d[color=red,style=dotted,constraint=false];\n", i, i + k);
+  }
+  std::puts("}");
+})");
+    ASSERT_TRUE(configure() && make());
+    for (const std::string& env : {std::string("LOOP=1"), std::string("A=1")}) {
+        dir.write("b/CTestTestfile.cmake", "add_test(x \"" + built("t") + "\")\nset_tests_properties(x PROPERTIES ENVIRONMENT \"" + env + "\")\n");
+#ifdef _WIN32
+        const auto r = run({RSNR_PROGRAM, "record", "--build", "b", "-o", "r.json"}, dir.path(), std::chrono::seconds(20), {}, true);
+#else
+        const auto r = run({"sh", "-c", "ulimit -v 4000000; exec \"$0\" record --build b -o r.json", RSNR_PROGRAM}, dir.path(), std::chrono::seconds(20), {}, true);
+#endif
+        EXPECT_FALSE(r.timedOut) << env;
+        EXPECT_EQ(r.code, 0) << env << r.out;
+    }
+}
+
 // Programs that answer like Catch2 2.9.2, which does not understand a backslash, and like doctest.
 TEST_P(OneGenerator, AFilterWithoutAnAnswerChangesNothingElse) {
     cmakeLists("include_directories(.)\nforeach(n doctest catch)\n  add_library(${n}_lib STATIC ${n}_lost.cpp)\n  add_executable(${n} ${n}.cpp)\n  target_link_libraries(${n} ${n}_lib)\n"
