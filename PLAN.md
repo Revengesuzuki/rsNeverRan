@@ -50,16 +50,15 @@ Missed tests: 193 cases made on purpose in 15 projects of the second trial, none
 
 ## State and next steps
 
-0.6.5 is out (27 December). What each version changed is in [CHANGELOG.md](CHANGELOG.md).
+What each version changed is in [CHANGELOG.md](CHANGELOG.md).
 
-0.6.6 is ready on the branch `add-tests` and not released. The first CI run, on 31 December, passed on Linux with GCC and Clang and on macOS. On Windows 4 of 283 tests failed. Two of them compared a line without its `\r`. The other two were right: 0.6.6 treated an empty `GTEST_FILTER` on Windows like none at all, because CTest under Wine does so. On a real Windows it selects no test. Both are corrected and wait for the next run.
+0.6.6 is out (31 December). The whole suite passes for it: 222 tests on Linux with GCC and Clang and on macOS, 283 on Windows with Visual C++ and all four generators in one run (3 of them skipped, for file names outside ASCII with Ninja and NMake). The first run on Windows found an error that Wine had hidden: an empty `GTEST_FILTER` selects no test there either.
 
 To run the whole suite, choose `all` and enter `.` as the name. Without the `.`, a run for `windows` leaves out the tests with Visual Studio's generator.
 
-1. Run CI for `add-tests` again on all three systems. If it passes, correct the paragraph above, merge and release 0.6.6.
-2. Try the Visual Studio generator on other people's projects on a Windows computer. Their names must not go into Actions, and there is no such computer to use yet.
-3. Bazel, Meson and Xcode are not planned.
-4. From 21 January only audit and bug fixes.
+1. Try the Visual Studio generator on other people's projects on a Windows computer. Their names must not go into Actions, and there is no such computer to use yet.
+2. Bazel, Meson and Xcode are not planned.
+3. From 21 January only audit and bug fixes.
 
 Twelfth trial, planned on 31 December, for the rules that are new in 0.6.6. These rules were uploaded before the first project was built.
 

@@ -1,6 +1,6 @@
 # Changes
 
-## 0.6.6 (27 December 2026)
+## 0.6.6 (31 December 2026)
 
 A new test gives `gtest_add_tests()` 22 tests written in different ways, lets CTest run everything, and compares what ran with the record. The tables of command lines have more entries too, because the code was changed on purpose again and many of the changes went unnoticed. They found tests that were called started and never run:
 
