@@ -184,36 +184,63 @@ private:
 
     // What a name stands for in a file, at its end or at the line where a class begins. Follows imports,
     // without looking where Python would find the module. More than one place if there is an if around it.
-    std::vector<Place> lookUp(Module& m, const std::string& name, bool classes, int line = 0, int depth = 0) {
+    std::vector<Place> lookUp(Module& m, const std::string& name, bool classes, int line = 0) {
+        Seen seen;
+        std::set<Place> found;
+        find(m, name, classes, line, seen, found);
+        return {found.begin(), found.end()};
+    }
+    using Seen = std::set<std::pair<const Module*, std::string>>;
+    bool find(Module& m, const std::string& name, bool classes, int line, Seen& seen, std::set<Place>& out) {
+        if (!seen.insert({&m, name}).second) return false;
         struct Bound { int line, def; const PythonImport* import; bool sure; };
         std::vector<Bound> bound;
         if (const auto it = m.byName.find({-1, name}); it != m.byName.end())
             for (const int i : it->second) bound.push_back({m.py.names[static_cast<std::size_t>(i)].line, i, nullptr, !m.py.names[static_cast<std::size_t>(i)].nested});
         for (const auto& i : m.py.imports) if (!i.name.empty() && (i.as == name || i.name == "*")) bound.push_back({i.line, -1, &i, !i.nested && i.name != "*"});
         std::stable_sort(bound.begin(), bound.end(), [](const Bound& a, const Bound& b) { return a.line > b.line; });
-        std::vector<Place> v;
+        bool any = false;
         for (const auto& b : bound) {
             if (line > 0 && b.line >= line) continue;
             if (b.def >= 0) {
                 const int deleted = m.py.names[static_cast<std::size_t>(b.def)].deleted;
                 if (deleted > 0 && (line == 0 || deleted < line)) break;
-                if (m.py.names[static_cast<std::size_t>(b.def)].isClass == classes) v.push_back({&m, b.def});
-            } else if (depth < 6) {
-                for (Module* other : modulesNamed(lastPart(b.import->module).second, m))
-                    for (const auto& p : lookUp(*other, b.import->name == "*" ? name : b.import->name, classes, 0, depth + 1)) v.push_back(p);
-            }
-            if (b.sure || (b.import && b.import->name == "*" && !b.import->nested && !v.empty())) break;
+                if (m.py.names[static_cast<std::size_t>(b.def)].isClass == classes) any = out.insert({&m, b.def}).second || any;
+            } else for (Module* other : modulesNamed(b.import->module, m)) if (other != &m) any |= find(*other, b.import->name == "*" ? name : b.import->name, classes, 0, seen, out);
+            if (b.sure || (b.import && b.import->name == "*" && !b.import->nested && any)) break;
         }
-        return v;
+        return any;
     }
 
-    std::vector<Module*> modulesNamed(const std::string& stem, const Module& from) {
-        if (stem.empty()) {  // from . import x
-            const auto it = modules_.find(joined(dirName(from.file), "__init__.py"));
-            return it == modules_.end() || &it->second == &from ? std::vector<Module*>{} : std::vector<Module*>{&it->second};
+    // The files that "a.b", ".b" or ".." can mean in an import. Where Python would look is not known, so
+    // of all files with the right name those count that fit the longest part of it.
+    const std::vector<Module*>& modulesNamed(const std::string& name, const Module& from) {
+        const auto [known, isNew] = imports_.try_emplace({dirName(from.file), name});
+        auto& v = known->second;
+        if (!isNew) return v;
+        std::size_t dots = name.find_first_not_of('.');
+        if (dots == name.npos) dots = name.size();
+        std::string path = name.substr(dots);
+        std::replace(path.begin(), path.end(), '.', '/');
+        if (dots > 0) {
+            std::string dir = dirName(from.file);
+            for (std::size_t i = 1; i < dots; ++i) dir = dirName(dir);
+            const std::string whole = path.empty() ? dir : joined(dir, path);
+            for (const auto& f : {whole + ".py", joined(whole, "__init__.py")}) if (const auto it = modules_.find(f); it != modules_.end()) v.push_back(&it->second);
+            if (!v.empty() || path.empty()) return v;
         }
-        std::vector<Module*> v;
-        if (const auto it = byStem_.find(stem); it != byStem_.end()) for (Module* m : it->second) if (m != &from) v.push_back(m);
+        const auto it = byStem_.find(baseName(path));
+        if (it == byStem_.end()) return v;
+        std::size_t most = 0;
+        for (Module* m : it->second) {
+            std::string own = m->file.substr(0, m->file.size() - 3), want = path;
+            if (baseName(own) == "__init__") own = dirName(own);
+            std::size_t n = 0;
+            for (; !own.empty() && !want.empty() && baseName(own) == baseName(want); own = dirName(own), want = dirName(want)) ++n;
+            if (n > most) v.clear();
+            if (n >= most) v.push_back(m);
+            most = std::max(most, n);
+        }
         return v;
     }
 
@@ -239,10 +266,10 @@ private:
                     if (n.inside >= 0) if (const auto it = m.byName.find({n.inside, last}); it != m.byName.end()) for (const int i : it->second) if (m.py.names[static_cast<std::size_t>(i)].isClass && static_cast<std::size_t>(i) < c) found.push_back({&m, i});
                     if (found.empty()) found = lookUp(m, last, true, n.line);
                 } else {
-                    std::string stem = lastPart(before).second;
-                    for (const auto& i : m.py.imports) if (i.as == before) stem = i.name.empty() ? lastPart(i.module).second : i.name;
-                    for (Module* other : modulesNamed(stem, m)) for (const auto& p : lookUp(*other, last, true)) found.push_back(p);
-                    if (found.empty()) for (const auto& p : lookUp(m, stem, true, n.line)) if (const auto it = p.module->byName.find({p.def, last}); it != p.module->byName.end()) for (const int i : it->second) found.push_back({p.module, i});
+                    std::string where = before;
+                    for (const auto& i : m.py.imports) if (i.as == before && i.name != "*") where = i.name.empty() ? i.module : i.module + (endsWith(i.module, ".") ? "" : ".") + i.name;
+                    for (Module* other : modulesNamed(where, m)) if (other != &m) for (const auto& p : lookUp(*other, last, true)) found.push_back(p);
+                    if (found.empty()) for (const auto& p : lookUp(m, lastPart(before).second, true, n.line)) if (const auto it = p.module->byName.find({p.def, last}); it != p.module->byName.end()) for (const int i : it->second) found.push_back({p.module, i});
                 }
                 // In doubt every class with that name.
                 if (found.empty()) if (const auto it = byClass_.find(last); it != byClass_.end()) for (const auto& p : it->second) if (p.module != &m || p.def != static_cast<int>(c)) found.push_back(p);
@@ -311,15 +338,15 @@ private:
         for (std::size_t i = 0; i < w.classes.size(); ++i) {
             if (i == 0) { now = lookUp(*w.module, w.classes[0], true); continue; }
             std::vector<Place> next;
-            for (const auto& p : now) inside(p, w.classes[i], true, next);
+            for (const auto& p : now) { std::set<Place> seen; inside(p, w.classes[i], true, next, seen); }
             now = std::move(next);
         }
         return now;
     }
 
     // A class or function in a class or, if it is not there, in the first base that has it.
-    bool inside(const Place& c, const std::string& what, bool classes, std::vector<Place>& out, std::set<Place> seen = {}) {
-        if (!seen.insert(c).second || seen.size() > 200) return false;
+    bool inside(const Place& c, const std::string& what, bool classes, std::vector<Place>& out, std::set<Place>& seen) {
+        if (!seen.insert(c).second) return false;
         bool found = false;
         if (const auto it = c.module->byName.find({c.def, what}); it != c.module->byName.end())
             for (const int i : it->second)
@@ -335,7 +362,7 @@ private:
     std::vector<Place> functions(const Wanted& w, const std::string& function) {
         if (w.classes.empty()) return lookUp(*w.module, function, false);
         std::vector<Place> v;
-        for (const auto& c : classesOf(w)) inside(c, function, false, v);
+        for (const auto& c : classesOf(w)) { std::set<Place> seen; inside(c, function, false, v, seen); }
         return v;
     }
 
@@ -393,9 +420,9 @@ private:
             for (const auto& w : fit) {
                 if (t.classname.empty()) {  // about the whole file
                     if (!w.classes.empty() || (!t.skipped && !t.broken)) continue;
-                    w.module->skipped = t.skipped;
-                    w.module->broken = t.broken;
-                    w.module->why = t.why;
+                    w.module->skipped |= t.skipped;
+                    w.module->broken |= t.broken;
+                    if (w.module->why.empty()) w.module->why = t.why;
                     w.module->collected = found = true;
                     continue;
                 }
@@ -602,9 +629,8 @@ private:
         return imported_.count(lastPart(dotted(m.file)).second) > 0;
     }
     bool besideTests(const Module& m) {
-        const std::string dir = dirName(m.file);
-        for (const auto& [file, x] : modules_) if (x.collected && dirName(file) == dir) return true;
-        return false;
+        if (withTests_.empty()) for (const auto& [file, x] : modules_) if (x.collected) withTests_.insert(dirName(file));
+        return withTests_.count(dirName(m.file)) > 0;
     }
 
     fs::path source_;
@@ -620,7 +646,8 @@ private:
     std::map<std::string, PytestSettings> settings_;
     std::map<std::string, std::string> ignoring_;  // directory -> its conftest.py, if that has a collect_ignore
     std::string root_;  // of --rootdir
-    std::set<std::string> roots_, imported_;
+    std::set<std::string> roots_, imported_, withTests_;
+    std::map<std::pair<std::string, std::string>, std::vector<Module*>> imports_;  // what modulesNamed() found, by directory
 };
 
 }  // namespace
