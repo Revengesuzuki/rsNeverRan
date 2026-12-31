@@ -3,6 +3,8 @@
 
 #include <gtest/gtest.h>
 
+#include <chrono>
+
 #include "report.h"
 #include "temp_dir.h"
 
@@ -88,6 +90,12 @@ TEST(PytestResults, RefusesWhatIsNotComplete) {
     EXPECT_NE(error("<testsuite/><testsuite/>"), "");
 }
 
+TEST(PytestResults, ManySignsWithoutAnEndTakeNoTime) {
+    const auto begin = std::chrono::steady_clock::now();
+    EXPECT_EQ(readPytestResults(suite("<testcase classname=\"a\" name=\"&lt;&#x41;&b\">" + std::string(1'000'000, '&') + "</testcase>")).at(0).name, "<A&b");
+    EXPECT_LT(std::chrono::steady_clock::now() - begin, std::chrono::seconds(3));
+}
+
 TEST(PytestSettings, ReadsEveryFileThatPytestReads) {
     PytestSettings s;
     EXPECT_TRUE(readPytestSettings("pytest.ini", "", s));
@@ -108,6 +116,14 @@ TEST(PytestSettings, ReadsEveryFileThatPytestReads) {
     PytestSettings t;
     EXPECT_TRUE(readPytestSettings("pytest.toml", "[pytest]\ntestpaths = ['a', 'b']", t));
     EXPECT_EQ(t.testpaths, two);
+}
+
+TEST(PytestSettings, AnEmptyTableIsNoneForPytest) {
+    PytestSettings s;
+    EXPECT_FALSE(readPytestSettings("pyproject.toml", "[tool.pytest]\n[tool.other]\ntestpaths = ['a']\n", s));
+    EXPECT_TRUE(readPytestSettings("pyproject.toml", "[tool.pytest.ini_options]\n", s));
+    EXPECT_TRUE(readPytestSettings("pyproject.toml", "[tool.pytest]\ntestpaths = ['b']\n", s));
+    EXPECT_EQ(s.testpaths, std::vector<std::string>{"b"});
 }
 
 TEST(PytestSettings, MatchesNamesLikePython) {
@@ -195,6 +211,29 @@ TEST_F(Pytest, SettingsLeaveFilesOut) {
     EXPECT_EQ(out.notes[0], "one file has test functions, but pytest does not read it, because its name fits none of test_*.py *_test.py: tests/checks.py");
 }
 
+TEST_F(Pytest, OtherWordsInAConftestLeaveNothingOut) {
+    dir.write("conftest.py", "import os\nHERE = os.path.dirname(__file__)\ncollect_ignore = ['setup.py', 'lib/test_a.py', f\"{HERE}/lib/test_b.py\", 'old/']  # don't\ncollect_ignore_glob = [\"*_py2.py\"]\nsys.path.insert(0, 'src/testsupport')\nDATA = 'files/test_d.pyc'\n");
+    for (const char* f : {"test/test_c.py", "test/test_d.py", "test/test_a.py", "lib/test_a.py", "lib/test_b.py", "old/test_e.py", "lib/test_f_py2.py", "test_x.py"}) dir.write(f, "def test_x(): pass\n");
+    dir.write("test/conftest.py", "import glob\ncollect_ignore = ['setup.py']\nFILES = glob.glob('*')\n");
+    const auto r = record(ran("test_x", "test_x"));
+    EXPECT_EQ(states(r), "lib/test_a.py:1 test_x left-out\nlib/test_b.py:1 test_x left-out\nlib/test_f_py2.py:1 test_x left-out\nold/test_e.py:1 test_x left-out\n"
+                         "test/test_a.py:1 test_x not-read\ntest/test_c.py:1 test_x not-read\ntest/test_d.py:1 test_x not-read\ntest_x.py:1 test_x runs\n");
+    EXPECT_EQ(r.tests[2].evidence, "collect_ignore in conftest.py names lib/test_f_py2.py");
+}
+
+// pytest compares them with the whole path, so a "*/" also stands for the directories above the source.
+TEST_F(Pytest, PatternsWithASlashCountFromTheTopOfTheDisk) {
+    dir.write("pytest.ini", "[pytest]\nnorecursedirs = */old */x/new\npython_files = */checks/*.py test_*.py\n");
+    for (const char* f : {"old/test_a.py", "new/test_b.py", "checks/c.py", "test_d.py"}) dir.write(f, "def test_x(): pass\n");
+    EXPECT_EQ(states(record(ran("test_d", "test_x"))), "checks/c.py:1 test_x not-read\nnew/test_b.py:1 test_x not-read\nold/test_a.py:1 test_x left-out\ntest_d.py:1 test_x runs\n");
+}
+
+TEST_F(Pytest, NoClassFitsAnEmptySetting) {
+    dir.write("pytest.ini", "[pytest]\npython_classes =\n");
+    dir.write("test_a.py", "class TestA:\n    def test_a(self): pass\ndef test_b(): pass\n");
+    EXPECT_EQ(evidence(record(ran("test_a", "test_b")), "TestA::test_a"), "class-not-collected: pytest collects only children of unittest.TestCase, not a class named TestA");
+}
+
 TEST_F(Pytest, AWholeFileThatSkipsItself) {
     dir.write("test_a.py", "def test_x(): pass\n");
     dir.write("test_b.py", "def test_x(): pass\n");
@@ -212,10 +251,27 @@ TEST_F(Pytest, ADoctestIsNoTestOfTheFile) {
     EXPECT_EQ(states(record(ran("a", "a.test_next") + ran("test_b", "test_x"))), "a.py:1 test_next other-name\ntest_b.py:1 test_x runs\n");
 }
 
+TEST_F(Pytest, ADirectoryIsNoFileWithTheSameName) {
+    dir.write("pytest.ini", "[pytest]\ntestpaths = tests\npython_files = test_*.py tests.py\n");
+    dir.write("tests.py", "def test_x(): pass\n");
+    dir.write("tests/test_a.py", "def test_x(): pass\n");
+    EXPECT_EQ(states(record(ran("tests.test_a", "test_x"))), "tests.py:1 test_x left-out\ntests/test_a.py:1 test_x runs\n");
+    // A plugin made this one.
+    EXPECT_EQ(states(record(ran("tests.test_a", "test_x") + ran("tests.TestMade", "test_y"))), "tests.py:1 test_x not-selected\ntests/test_a.py:1 test_x runs\n");
+}
+
 TEST_F(Pytest, StopsIfPytestDid) {
     dir.write("test_a.py", "def test_x(): pass\n");
     dir.write("test_b.py", "def test_x(): pass\n");
     EXPECT_THROW(record("<testcase classname=\"\" name=\"test_b\"><error message=\"collection failure\">x</error></testcase>"), CannotCheck);
+    // Another run went on after the error, and in this one only a file skipped itself.
+    RecordOptions o;
+    o.source = dir.path();
+    o.pytest = {results / "1.xml", results / "2.xml"};
+    writeFile(o.pytest[0], suite("<testcase classname=\"\" name=\"test_b\"><error message=\"collection failure\">x</error></testcase>" + ran("test_a", "test_x")));
+    dir.write("test_c.py", "def test_x(): pass\n");
+    writeFile(o.pytest[1], suite("<testcase classname=\"\" name=\"test_c\"><skipped message=\"collection skipped\">('c', 1, 'Skipped: no')</skipped></testcase>"));
+    EXPECT_EQ(states(makeRecord(o)), "test_a.py:1 test_x runs\ntest_b.py:1 test_x not-selected\ntest_c.py:1 test_x skipped\n");
 }
 
 TEST_F(Pytest, FindsTheDirectoryThatNamesAreRelativeTo) {
