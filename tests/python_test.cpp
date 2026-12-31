@@ -1,0 +1,40 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "python.h"
+
+#include <gtest/gtest.h>
+
+using namespace rsnr;
+
+namespace {
+std::string names(const std::string& text) {
+    std::string s;
+    const auto all = readPython(text);
+    for (const auto& n : all) {
+        std::string whole = n.name;
+        for (int i = n.inside; i >= 0; i = all[static_cast<std::size_t>(i)].inside) whole = all[static_cast<std::size_t>(i)].name + "." + whole;
+        s += std::to_string(n.line) + ":" + whole + (n.isClass ? "(" + n.bases + ")" : "") + " ";
+    }
+    return s;
+}
+}  // namespace
+
+TEST(Python, FindsFunctionsAndClasses) {
+    EXPECT_EQ(names("import x\ndef test_a(): pass\nclass TestB(Base, x.y(1, 2)):\n    @mark\n    async def test_c(self):\n        def test_inner(): pass\n    class TestD:\n        def test_e(self): pass\nif x:\n    def test_f(): pass\nelse:\n\tdef test_g(): pass\n"),
+              "2:test_a 3:TestB(Base, x.y(1, 2)) 5:TestB.test_c 7:TestB.TestD() 8:TestB.TestD.test_e 10:test_f 12:test_g ");
+    EXPECT_EQ(names("class A[T: (int, str)](B[T], metaclass=M): pass\nclass C: x = 1\n"), "1:A(B[T], metaclass=M) 2:C() ");
+}
+
+TEST(Python, IsNotFooledByStringsAndLongLines) {
+    EXPECT_EQ(names("'''\ndef test_a(): pass\n'''\nx = \"\"\"a\\\"\"\"\ndef test_b(): pass\n\"\"\"\ny = (1,\ndef_ + 2)\nz = 1 + \\\n  2 # def test_c():\ndef test_d(a='#', b=\"'\"): pass\n"), "11:test_d ");
+    EXPECT_EQ(names("x = [\n'(',\n]\ndef test_a(\n  b,\n): pass\r\n\r\ndef test_c(): pass"), "4:test_a 8:test_c ");
+}
+
+TEST(Python, ReadsStringsWithFieldsInThem) {
+    EXPECT_EQ(names("a = f\"{x[\"'\"]}\"\ndef test_a(): pass\nb = rf'\\{\"'\"}'\ndef test_b(): pass\nc = f'\\N{DASH}{{\"' + '\"'\ndef test_c(): pass\nd = f'{x:{'y'}}{z!r:>{w}}'\ndef test_d(): pass\n"), "2:test_a 4:test_b 6:test_c 8:test_d ");
+}
+
+TEST(Python, FieldsInFieldsNeedNoStack) {
+    std::string s = "f'";
+    for (int i = 0; i < 1'000'000; ++i) s += "{x:";
+    EXPECT_EQ(names(s + "\n"), "");
+}
