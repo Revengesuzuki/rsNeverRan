@@ -518,9 +518,6 @@ private:
         bool lists = false, never = false;
         for (const auto& [k, v] : c->env) {
             if (k == "GTEST_FILTER") g.filter = v;
-#ifdef _WIN32  // an empty variable does not exist there
-            if (g.filter && g.filter->empty()) g.filter.reset();
-#endif
             if (k == "GTEST_ALSO_RUN_DISABLED_TESTS") g.alsoOff = v && *v != "0";
             if (k == "GTEST_REPEAT") never = v == "0";
             if (k == "GTEST_TOTAL_SHARDS") shards = v.value_or("");
