@@ -18,6 +18,7 @@ constexpr const char* kUsage = R"(rsneverran: find C++ tests that are in no buil
       --source DIR        repository root (default: CMake's source directory)
       --job NAME          name of this build in the report
       --config NAME       which configuration, if the build directory has several
+      --log FILE          another LastTest.log of CTest, if it ran more than once (repeatable)
       --direct NAME       CI starts this test binary without CTest (repeatable)
       --ctest-arg ARG     pass ARG to ctest, for example -L or unit (repeatable)
       --exclude DIR       leave out a directory, named relative to the source (repeatable)
@@ -28,7 +29,7 @@ constexpr const char* kUsage = R"(rsneverran: find C++ tests that are in no buil
       Merge the records and list tests that none of the builds contains.
 
       --allow FILE        accepted tests, one per line, with a reason after #
-      --strict            also fail on tests behind #if or a CMake condition
+      --strict            also fail on tests that skip themselves or are behind #if or a CMake condition
       --all               print every test, not only the findings
       --json FILE         write the result as JSON
       --github            print GitHub annotations and fill the step summary
@@ -86,6 +87,7 @@ int record(Args a) {
         else if (f == "--source") o.source = a.value();
         else if (f == "--job") o.job = a.value();
         else if (f == "--config") o.configuration = a.value();
+        else if (f == "--log") o.logs.emplace_back(a.value());
         else if (f == "--direct") o.direct.push_back(a.value());
         else if (f == "--ctest-arg") o.ctestArgs.push_back(a.value());
         else if (f == "--exclude") o.scan.exclude.push_back(cleanDir(a.value()));
@@ -102,9 +104,12 @@ int record(Args a) {
     onlyReplaceOwn(out, "tool");
     const auto r = rsnr::makeRecord(std::move(o));
     rsnr::writeFile(out, r.toJson().dump() + "\n");
-    std::size_t runs = 0;
-    for (const auto& t : r.tests) runs += t.state == rsnr::State::Runs;
-    std::cout << "recorded " << r.tests.size() << " tests, " << runs << " of them in this build\n";
+    std::size_t runs = 0, skipped = 0;
+    for (const auto& t : r.tests) runs += t.state == rsnr::State::Runs, skipped += t.state == rsnr::State::Skipped;
+    std::cout << "recorded " << r.tests.size() << " tests, " << runs << " of them in this build";
+    if (skipped) std::cout << ". " << skipped << " more skipped themselves when CTest ran them";
+    std::cout << "\n";
+    if (r.usesCTest && !r.hasLog) std::cout << "CTest has not run here yet, so tests that skip themselves are not noticed\n";
     for (const auto& n : r.notes) std::cout << "note: " << rsnr::printable(n) << "\n";
     return 0;
 }
