@@ -8,7 +8,7 @@ $ rsneverran record --build build --job linux -o linux.json
 recorded 3 tests, 1 of them in this build
 
 $ rsneverran report --source . linux.json
-rsNeverRan 0.6.11, 1 recorded build: linux
+rsNeverRan 0.6.12, 1 recorded build: linux
 
        3  tests in the source
        1  in at least one recorded build
@@ -77,6 +77,14 @@ A program with a `main()` of its own that does not pass its arguments to the fra
 
 If your tests need a display, start `record` as you start them, for example with `xvfb-run`. Most programs list their tests without one. If one does not, its tests could not be checked and the exit code of `report` is 2.
 
+### What it starts and what it changes
+
+`record` starts your test programs and CTest, both only to list tests. It also starts Ninja if the build uses it, always with `-n`, `git ls-files`, and CMake if the build has a `file(GLOB ... CONFIGURE_DEPENDS)` to check. `report` starts nothing. Neither of them connects to a network.
+
+The only file that stays is the one you name with `-o` or `--json`. An existing file is replaced only if rsNeverRan wrote it. Everything else goes into a temporary directory that is removed at the end, also the coverage data that programs built with `--coverage` or `-fprofile-instr-generate` write when they list their tests. CTest empties its `LastTest.log` even for a list, so `record` moves that log aside and back again. Two things are not in its hands: what the code of your test programs does before their `main()`, and the note that CMake leaves in the build directory when a `CONFIGURE_DEPENDS` pattern matches a new file.
+
+If you interrupt `record` or CI cancels it, it cleans up first and stops the program it has started. After a `kill -9` a directory `rsneverran-...` stays in the temporary directory, and the log may still have the name `LastTest.log.rsneverran`. The next `record` puts it back.
+
 ## In GitHub Actions
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/action-light.webp"><img align="right" width="110" src="docs/images/art/action-dark.webp" alt=""></picture>
@@ -95,7 +103,7 @@ jobs:
       # install Ninja and your libraries, then:
       - run: cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=${{ matrix.compiler }}
       - run: cmake --build build
-      - uses: Revengesuzuki/rsNeverRan@v0.6.11
+      - uses: Revengesuzuki/rsNeverRan@v0.6.12
         with:
           command: record
           job: ${{ matrix.compiler }}
@@ -112,13 +120,13 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: records
-      - uses: Revengesuzuki/rsNeverRan@v0.6.11
+      - uses: Revengesuzuki/rsNeverRan@v0.6.12
         with:
           command: report
           records: records/*/rsneverran.json
 ```
 
-The report prints one GitHub annotation per file and writes a table to the job summary. Other options go into `args`, one word per line. This repository checks itself [the same way](.github/workflows/ci.yml).
+The report prints one GitHub annotation per file and writes a table to the job summary. Other options go into `args`, one word per line. The Action needs no permission but `contents: read`. It builds rsNeverRan from source in the temporary directory of the runner and downloads nothing else. This repository checks itself [the same way](.github/workflows/ci.yml).
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/divider-light.webp"><img width="100%" src="docs/images/art/divider-dark.webp" alt=""></picture>
 
@@ -175,7 +183,7 @@ A line that no longer matches anything is mentioned in the report.
 
 - Macros are not expanded. A test created by your own macro or with `RegisterTest()` is not counted. If CTest does not start it, and its program has ordinary tests too, the report has a note with its name.
 - Boost.Test cases that are registered by hand with `BOOST_TEST_CASE` are not seen.
-- Directories with names like `third_party` or `external`, Git submodules and directories that Git ignores are skipped. The report names them. `--include DIR` reads one anyway. Without a `git` program, ignored directories are read like the rest.
+- Directories with names like `third_party` or `external`, Git submodules and directories that Git ignores are skipped. The report names them. `--include DIR` reads one anyway, and `--exclude DIR` leaves one out. Both are named relative to `--source`, and all jobs need the same ones. Without a `git` program, ignored directories are read like the rest.
 - A test file that includes no test framework may rely on a precompiled header. If nothing compiles the file, rsNeverRan judges it by the precompiled header of the tests in its directory or the ones above. If those have none, its tests are counted as "Not checked".
 - A source file in UTF-16 is not read, and nothing says so.
 - A file compiled with `DOCTEST_CONFIG_DISABLE` has no test cases. They are listed like those behind `#if`.

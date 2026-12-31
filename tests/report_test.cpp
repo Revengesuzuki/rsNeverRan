@@ -178,6 +178,30 @@ TEST_F(Merge, TextFromARecordCannotGiveOrders) {
     for (const std::string bad : {"##[", "\x1B", "\xC2\x9B", "\x7F", "\r"}) EXPECT_EQ(all.find(bad), std::string::npos) << all;
 }
 
+// GitHub skips every kind of space before a command, not only those of ASCII.
+TEST_F(Merge, SpacesOutsideAsciiDoNotHideACommand) {
+    for (const std::string space : {"\xC2\xA0", "\xE2\x80\x83", " \xE3\x80\x80 ", "\xEF\xBB\xBF"}) EXPECT_NE(printable(space + "::error::x").find("\\"), std::string::npos) << space;
+    EXPECT_EQ(printable("a::b \xC3\xA4::c"), "a::b \xC3\xA4::c");
+}
+
+TEST_F(Merge, RecordsOfDifferentDirectoriesNameTheFile) {
+    const auto one = record("one", State::Runs);
+    Json j = Json::parse(readFile(one)), files = j["files"];
+    dir.write("u.cpp", source);
+    files.set("u.cpp", textHash(source));
+    j.set("files", files);
+    dir.write("two.json", j.dump());
+    for (const bool swap : {false, true}) {
+        const fs::path two = dir.path() / "two.json";
+        try {
+            report(swap ? std::vector{two, one} : std::vector{one, two});
+            ADD_FAILURE();
+        } catch (const CannotCheck& e) {
+            EXPECT_NE(std::string(e.what()).find("has u.cpp. Record both with the same --include and --exclude"), std::string::npos) << e.what();
+        }
+    }
+}
+
 TEST_F(Merge, AnnotationsEscapeWorkflowCommands) {
     const auto r = report({record("linux", State::NotLinked, "50%\n::error::x")});
     EXPECT_EQ(asAnnotations(r), "::error file=t.cpp,line=2,title=1 test not in any recorded build::Compiled, but missing from the test binary: 50%25%0A::error::x\n");

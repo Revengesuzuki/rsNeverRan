@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <atomic>
 #include <map>
+#include <mutex>
 #include <thread>
 
 #include "util.h"
@@ -30,6 +31,27 @@ public:
 private:
     HANDLE h_ = nullptr;
 };
+
+std::atomic<int> pending = 0;
+std::atomic<bool> stopped = false;
+std::mutex runningJob;
+HANDLE job_ = nullptr;  // of the program that run() is waiting for
+
+// Runs in a thread of its own.
+BOOL WINAPI stopBoth(DWORD event) {
+    const bool again = stopped.exchange(true);
+    {
+        const std::lock_guard lock(runningJob);
+        if (job_) TerminateJobObject(job_, 1);
+    }
+    if (pending == 0 || again) return FALSE;  // Windows ends us
+    if (event != CTRL_C_EVENT && event != CTRL_BREAK_EVENT) Sleep(4000);  // the console goes when this returns
+    return TRUE;
+}
+void nowRunning(HANDLE job) {
+    const std::lock_guard lock(runningJob);
+    job_ = job;
+}
 
 std::wstring wide(const std::string& s) { return fs::path(s).wstring(); }
 
@@ -71,6 +93,7 @@ std::wstring environmentBlock(const Environment& env) {
 }  // namespace
 
 RunResult run(const std::vector<std::string>& argv, const fs::path& cwd, std::chrono::seconds timeout, const Environment& env, bool withErrors, std::size_t maxOutput) {
+    stopIfAsked();
     RunResult r;
     std::wstring line;
     for (const auto& a : argv) line += (line.empty() ? L"" : L" ") + quote(wide(a));
@@ -114,6 +137,8 @@ RunResult run(const std::vector<std::string>& argv, const fs::path& cwd, std::ch
     r.started = true;
     Handle process(pi.hProcess), thread(pi.hThread);
     AssignProcessToJobObject(job.get(), process.get());
+    nowRunning(job.get());
+    if (stopped) TerminateJobObject(job.get(), 1);
     ResumeThread(thread.get());
 
     // Pipes cannot be waited for with a timeout, so another thread reads.
@@ -136,13 +161,23 @@ RunResult run(const std::vector<std::string>& argv, const fs::path& cwd, std::ch
     DWORD code = 0;
     GetExitCodeProcess(process.get(), &code);
     r.code = static_cast<int>(code);
+    nowRunning(nullptr);
     job.close();  // ends anything left behind that still holds the pipe
     reader.join();
     r.timedOut |= tooMuch;
+    stopIfAsked();
     return r;
 }
 
-void stopTogether() {}  // the job object does it
+void stopTogether() { SetConsoleCtrlHandler(stopBoth, TRUE); }
+
+Pending::Pending() { ++pending; }
+Pending::~Pending() {
+    if (--pending == 0 && stopped) ExitProcess(static_cast<UINT>(STATUS_CONTROL_C_EXIT));
+}
+void stopIfAsked() {
+    if (stopped) throw Stopped();
+}
 
 std::string systemName() {
     SYSTEM_INFO s{};

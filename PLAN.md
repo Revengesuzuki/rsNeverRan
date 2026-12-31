@@ -34,9 +34,7 @@ An uninstantiated `TEST_P` gets no cause of its own, because GoogleTest already 
 
 | Until | Work |
 |---|---|
-| 1 Jan 2027 | Work that is already begun, and the last gaps |
-| 4 Jan 2027 | From the 2nd only audits and bug fixes |
-| 5 Jan 2027 | 3.0.0 comes out as soon as the gate below is passed, at the latest on this day, and the README is compared with it. The gate is not lowered for the date |
+| 7 Jan 2027 | 1.0.0, 2.0.0 and 3.0.0, each with its own feature and only when it has passed the gate below. The gate is not lowered for the date. What is not ready then is written down here |
 
 Goal for the field test: at least 90% of the findings checked by hand are real.
 
@@ -58,7 +56,9 @@ What each version changed is in [CHANGELOG.md](CHANGELOG.md).
 
 0.6.10 is out (31 December). It corrects the Action, which built rsNeverRan in the directory of the project that calls it. CI on Linux and macOS puts a program named `cmake` there before it calls the Action, and the old `action.yml` fails with it. `rsneverran` itself starts CMake, CTest and Ninja by the full path in the CMake cache, and was not affected by such files when that was tried with three generators on Linux.
 
-0.6.11 brings what the fourth audit found, with a failing test for each error.
+0.6.11 is out (31 December), with what the fourth audit found, and a failing test for each error.
+
+0.6.12 brings what the fifth audit found, again with a failing test for each error. A release has no files of its own, only the source archives that GitHub makes from the tag, so there is no program in it that somebody would have to trust.
 
 The programs that make random input for the audits are in `tests/random`, each with its call in the first lines. They run on Linux, only by hand and not in CI. A new audit should take new seeds.
 
@@ -66,12 +66,24 @@ To run the whole suite, choose `all` and enter `.` as the name. Without the `.`,
 
 1. Try the Visual Studio generator on other people's projects on a Windows computer. Their names must not go into Actions, and there is no such computer to use yet.
 2. Bazel, Meson and Xcode are not planned.
-3. Pass the gate for 3.0.0:
-   - Two complete audits in a row find nothing. The first one is finished (31 December). Every source file, `action.yml`, the workflows and `tests/trial.sh` were read, and broken, empty, very large and hostile input was tried with the address and undefined behaviour sanitizers. Afterwards a fuzzer changed records, sources, CMake files, dependency files and command lines about 150,000 times on Linux without a crash. The audit found errors, so it does not count as one of the two. The second audit began on the same day with another method: random input on real programs. About 6,000 random command lines for one program each of GoogleTest, Catch2, doctest and Boost.Test were compared with what the programs run. Boost.Test had two errors, the other three none. With a filter that Boost.Test refuses it ends with exit code 200 and CTest fails, but the record still calls the tests started. 62 random source files with 40 pieces each, tests between comments, strings, raw strings and `#if`, were compiled and compared with what `record` sees. That found tests that were overlooked. So the second audit does not count either, and the two clean ones are still to come. The third audit (31 December) read all source files, `action.yml`, the workflows and `tests/trial.sh` again and added what had not been tried at random before: 6,000 trees of CMake files, where CMake itself says which files are used with every option off and on; 5,000 sets of one to five records with allow files, compared with a second implementation of the rules; about 450 projects, each built with Ninja, Ninja Multi-Config and Makefiles and compared with `ctest -V`; and command lines behind `env`, `cmake -E env` and `sh -c`. It found the errors of 0.6.9, so it does not count. The fourth audit (31 December) read everything again and ran the programs of `tests/random` with new seeds: 14,000 command lines, also with the newest GoogleTest, Catch2 and doctest from their repositories, 2,500 sets of records, 94 programs from random sources, 2,100 trees of CMake files, about 180 projects with three generators and six minutes of fuzzing. They found nothing new until short options in one word were added. The new `targets.py` puts one file into several programs, lets files and tests share their names, mixes frameworks and uses `--direct`, `--ctest-arg`, `--config`, `--include` and `--exclude`. Its about 700 projects led to the first error of 0.6.11, reading the code to most of the others. So the fourth audit does not count either, and two clean ones are still to come. Not bounded is the time that an absurd CMake file can take, for example one with 100,000 calls of `file(GLOB)`.
-   - The tests of `main` pass on every system.
-   - The released version, every command of the README and the Action are tried from a clean directory and in a separate public example.
-   - No input makes it crash or damages a file.
-   - No open pull request and no draft. README, CHANGELOG and the known limits are up to date.
+3. Pass the gate for 1.0.0.
+
+Main versions come one after the other, 1.0.0, 2.0.0 and 3.0.0, and each brings one large new feature that somebody who uses the program notices. Corrections, audits and documentation only raise the small numbers. Before each main version:
+
+- One complete audit of the code with the new feature finds nothing, with new seeds for `tests/random`.
+- `tests/random/harmless.py` finds nothing, and the tests of `main` pass on every system.
+- The released version, every command of the README and the Action are tried from a clean directory and in a separate public example.
+- No open pull request and no draft. README, CHANGELOG and the known limits are up to date.
+
+Audits so far, all on 31 December. Each read every source file, `action.yml`, the workflows and `tests/trial.sh`, and each found errors, which are in the CHANGELOG:
+
+- First: broken, empty, very large and hostile input with the address and undefined behaviour sanitizers, and about 150,000 inputs from a fuzzer.
+- Second: about 6,000 random command lines for the four frameworks and 62 random source files, compared with what the programs do.
+- Third: 6,000 trees of CMake files, 5,000 sets of records, about 450 projects with three generators, and command lines behind wrappers.
+- Fourth: all of these with new seeds, and `targets.py`, about 700 projects in which files, names and frameworks are shared.
+- Fifth: new seeds from 700,000 on. 3,200 command lines, 1,200 sets of records, 1,200 trees of CMake files, 212 projects, 52 programs from random sources and six minutes of fuzzing found nothing. More options for Boost.Test and doctest in `command_lines.py` found the errors in their short forms and values. `harmless.py` is new and found the files and processes that were left behind. Reading found the rest.
+
+Not bounded is the time that an absurd CMake file can take, for example one with 100,000 calls of `file(GLOB)`. `harmless.py` runs only on Linux. On Windows and macOS the tests of the suite have to do.
 
 Thirteenth trial, planned on 31 December, for the notes that are new in 0.6.6. It was not run: no project was cloned or built, because the workspace did not allow it. So these notes stay under "Not tried" in the README. The rules are kept for whoever runs it.
 

@@ -156,7 +156,7 @@ private:
 
     std::string ninja(std::vector<std::string> args, const std::string& manifest) const {
         const std::string tool = args[0] == "-t" ? "-t " + args[1] : args[0];
-        args.insert(args.begin(), {dir_.makeProgram, "-f", manifest});
+        args.insert(args.begin(), {dir_.makeProgram, "-n", "-f", manifest});  // with -n Ninja opens its logs only to read them
         auto r = run(args, dir_.path, std::chrono::seconds(300));
         if (!r.started) throw CannotCheck("cannot start " + dir_.makeProgram);
         if (r.code != 0) {
@@ -166,7 +166,7 @@ private:
         return slashes(std::move(r.out));
     }
     // Is there a step that runs CMake when its files change?
-    bool checksCMake() const { return run({dir_.makeProgram, "-f", manifest_, "-t", "query", manifest_}, dir_.path).code == 0; }
+    bool checksCMake() const { return run({dir_.makeProgram, "-n", "-f", manifest_, "-t", "query", manifest_}, dir_.path).code == 0; }
     std::vector<std::string> readByCMake() const {
         if (!checksCMake()) return listFilesOfDirectories(dir_);
         std::vector<std::string> v;

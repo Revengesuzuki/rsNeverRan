@@ -206,9 +206,13 @@ Report makeReport(const ReportOptions& options) {
     for (std::size_t i = 0; i < records.size(); ++i) {
         for (const auto& [file, hash] : records[i].hashes) {
             const auto p = root / file;
-            if (!fs::is_regular_file(p, ec) || textHash(readFile(p)) != hash) throw CannotCheck("record " + out.jobs[i] + " was made from a different version of " + file);
+            if (!fs::is_regular_file(p, ec)) throw CannotCheck("record " + out.jobs[i] + " names " + file + ", which is not in " + root.string() + ". Is that the same --source, and the same commit?");
+            if (textHash(readFile(p)) != hash) throw CannotCheck("record " + out.jobs[i] + " was made from a different version of " + file);
         }
-        if (records[i].hashes != first.hashes) throw CannotCheck("records " + out.jobs[0] + " and " + out.jobs[i] + " do not cover the same test files");
+        for (const Record* pair : {static_cast<const Record*>(&records[i]), &first})
+            for (const auto& [file, _] : pair->hashes)
+                if (const bool inFirst = pair == &first; !(inFirst ? records[i] : first).hashes.count(file))
+                    throw CannotCheck("records " + out.jobs[0] + " and " + out.jobs[i] + " do not cover the same test files. Only " + out.jobs[inFirst ? 0 : i] + " has " + file + ". Record both with the same --include and --exclude");
     }
     std::set<std::string> skipped;  // a job may have downloaded something that the others do not have
     for (const auto& r : records) skipped.insert(r.skippedDirs.begin(), r.skippedDirs.end());

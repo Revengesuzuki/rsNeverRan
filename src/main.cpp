@@ -20,7 +20,7 @@ constexpr const char* kUsage = R"(rsneverran: find C++ tests that are in no buil
       --config NAME       which configuration, if the build directory has several
       --direct NAME       CI starts this test binary without CTest (repeatable)
       --ctest-arg ARG     pass ARG to ctest, for example -L or unit (repeatable)
-      --exclude DIR       leave out a directory (repeatable)
+      --exclude DIR       leave out a directory, named relative to the source (repeatable)
       --include DIR       read a directory that looks like third-party code (repeatable)
       --timeout SECONDS   how long a binary may take to list its tests (default 60)
 
@@ -151,8 +151,9 @@ int main(int argc, char** argv) {
         if (cmd == "--help" || cmd == "-h") { std::cout << kUsage; return 0; }
         std::cerr << kUsage;
         return 2;
+    } catch (const rsnr::Stopped&) {  // the last Pending has ended the program already
     } catch (const Usage& e) {
-        std::cerr << "rsneverran: " << e.what() << "\nTry rsneverran --help\n";
+        std::cerr << "rsneverran: " << rsnr::printable(e.what()) << "\nTry rsneverran --help\n";
     } catch (const std::exception& e) {
         std::cerr << "rsneverran: could not check:";
         for (const auto& l : rsnr::splitLines(e.what())) std::cerr << " " << rsnr::printable(l) << "\n";
