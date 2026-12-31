@@ -1,5 +1,35 @@
 # Changes
 
+## 0.6.12 (31 December 2026)
+
+A fifth audit read all of the code again. This time it also compared a project, the home directory and the temporary directory before and after each command, and sent signals at random moments. Each of these errors has a test that failed before. The README has a new section about [what rsNeverRan starts and changes](README.md#what-it-starts-and-what-it-changes).
+
+Things were left behind:
+
+- An interrupted `record` left its temporary directory, and sometimes CTest's `LastTest.log` under another name. It cleans up first now, also for `SIGQUIT` and on Windows.
+- A signal in the moment when a program was being started did not stop that program.
+- A process that a test program starts while it lists its tests went on running on Linux and macOS. If it kept the output open, `record` waited for the whole time limit and could not check the tests.
+- `record` made an empty directory `Testing/Temporary` in a build where CTest had not run yet.
+- Listing the tests of a program with coverage changed its `.gcda` files or wrote a `default.profraw`.
+- If the disk was full, half a record was left, and the next `record` refused to replace it.
+- With an `-o` that is a link to a file that does not exist, that file was made. This is refused now.
+
+Commands in the log of GitHub Actions:
+
+- A file name that begins with a no-break space or another space outside ASCII and goes on with `::error::` was printed so that GitHub takes it for a command.
+
+Tests were judged wrongly:
+
+- `--config` was ignored with a generator that has only one configuration. CTest gets it now, so `add_test(... CONFIGURATIONS Release ...)` counts as it does with `ctest -C Release`.
+- Boost.Test: the short forms `--he`, `--ver`, `--list_l` and the like run nothing, and their tests were called started. `--list_labels=no` runs the tests, and so does everything after `--`.
+- doctest: `-ltc=1` and `--list-test-cases=0` run the tests, but the record said that they do not.
+
+Directories on the command line:
+
+- `--exclude` and `--include` take an absolute path too, and there is a note if a name fits no directory.
+- There is a note if `--source` is a directory below the top of the CMake project.
+- If records do not fit together, the message names a file that only one of them has.
+
 ## 0.6.11 (31 December 2026)
 
 A fourth audit read all of the code again. It also tried random projects in which a file belongs to several programs, files and tests share their names, and programs mix frameworks, with `--direct`, `--ctest-arg`, `--config`, `--include` and `--exclude`. Each of these errors has a test that failed before.
