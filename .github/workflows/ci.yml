@@ -35,6 +35,8 @@ jobs:
       - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=${{ matrix.compiler }} -DCMAKE_CXX_FLAGS=-Werror -DRSNR_REQUIRE_ALL=ON
       - run: cmake --build build
       - run: ctest --test-dir build --output-on-failure -j4
+      # The Action builds the program elsewhere, so files of the project do not matter for that.
+      - run: printf '#!/bin/sh\nexit 1\n' > planted && chmod +x planted && ln -s planted cmake
       - uses: ./
         with:
           command: record
@@ -58,6 +60,8 @@ jobs:
       - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DRSNR_REQUIRE_ALL=ON
       - run: cmake --build build
       - run: ctest --test-dir build --output-on-failure -j3
+      # The Action builds the program elsewhere, so files of the project do not matter for that.
+      - run: printf '#!/bin/sh\nexit 1\n' > planted && chmod +x planted && ln -s planted cmake
       - uses: ./
         with:
           command: record
