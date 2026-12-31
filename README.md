@@ -8,7 +8,7 @@ $ rsneverran record --build build --job linux -o linux.json
 recorded 3 tests, 1 of them in this build
 
 $ rsneverran report --source . linux.json
-rsNeverRan 0.6.7, 1 recorded build: linux
+rsNeverRan 0.6.8, 1 recorded build: linux
 
        3  tests in the source
        1  in at least one recorded build
@@ -73,6 +73,8 @@ A test counts as present if any record contains it. The records must come from t
 
 `record` runs your test binaries, but only those that contain tests and only to list them. It refuses a build that is not finished, because a missing object file and a test lost by the linker look the same from outside.
 
+A program with a `main()` of its own that does not pass its arguments to the framework runs its tests when it is asked for the list. `record` starts it once, notices that, and its tests could not be checked.
+
 If your tests need a display, start `record` as you start them, for example with `xvfb-run`. Most programs list their tests without one. If one does not, its tests could not be checked and the exit code of `report` is 2.
 
 ## In GitHub Actions
@@ -93,7 +95,7 @@ jobs:
       # install Ninja and your libraries, then:
       - run: cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=${{ matrix.compiler }}
       - run: cmake --build build
-      - uses: Revengesuzuki/rsNeverRan@v0.6.7
+      - uses: Revengesuzuki/rsNeverRan@v0.6.8
         with:
           command: record
           job: ${{ matrix.compiler }}
@@ -110,7 +112,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: records
-      - uses: Revengesuzuki/rsNeverRan@v0.6.7
+      - uses: Revengesuzuki/rsNeverRan@v0.6.8
         with:
           command: report
           records: records/*/rsneverran.json
