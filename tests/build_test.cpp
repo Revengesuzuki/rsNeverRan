@@ -1190,7 +1190,7 @@ static Contents contents(const fs::path& dir) {
     Contents v;
     for (const auto& e : fs::recursive_directory_iterator(dir)) {
         const auto name = e.path().lexically_relative(dir).generic_string();
-        v[name] = e.is_directory() ? "directory" : std::to_string(e.last_write_time().time_since_epoch().count()) + " " + textHash(readFile(e.path()));
+        v[name] = e.is_directory() ? "directory" : std::to_string(static_cast<long long>(e.last_write_time().time_since_epoch().count())) + " " + textHash(readFile(e.path()));
     }
     return v;
 }
@@ -1393,7 +1393,7 @@ TEST_P(OneGenerator, AnInterruptLeavesNothingBehind) {
     cmakeLists("add_executable(t t.cpp)\ntarget_link_libraries(t GTest::gtest)\nadd_test(NAME t COMMAND t)\n");
     write("t.cpp", gtest("#include <chrono>\n#include <fstream>\n#include <thread>\nTEST(A, One) {}\nint main() { { std::ofstream(\"started\") << 1; } std::this_thread::sleep_for(std::chrono::seconds(60)); }\n"));
     ASSERT_TRUE(configure() && make());
-    const fs::path tmp = dir.path() / "tmp", started = (dir.path() / "b" / program("t")).parent_path() / "started";
+    const fs::path tmp = dir.path() / "tmp", started = dir.path() / "b/started";
     fs::create_directory(tmp);
     const std::string before = std::getenv("TMP") ? std::getenv("TMP") : "";
     _putenv_s("TMP", tmp.string().c_str());
