@@ -143,6 +143,15 @@ std::vector<std::string> arguments(std::string text, const std::vector<std::stri
     return words;
 }
 
+// Visual C++ gives up on a line that takes too many steps. That is no line anybody wrote by hand.
+bool search(const std::string& line, std::smatch& m, const std::regex& what) {
+    try {
+        return std::regex_search(line, m, what);
+    } catch (const std::regex_error&) {
+        return false;
+    }
+}
+
 struct Added {
     std::string pattern;  // the last part of the directory, with * for variables
     std::size_t line = 0;
@@ -159,9 +168,9 @@ std::vector<Added> addedDirectories(const std::vector<std::string>& code) {
     bool inBody = false;
     for (std::size_t n = 0; n < code.size(); ++n) {
         std::smatch m;
-        if (std::regex_search(code[n], m, body)) inBody = !m[1].matched;
-        if (std::regex_search(code[n], m, each)) loopVariables.insert(m[1]);
-        if (!std::regex_search(code[n], m, add)) continue;
+        if (search(code[n], m, body)) inBody = !m[1].matched;
+        if (search(code[n], m, each)) loopVariables.insert(m[1]);
+        if (!search(code[n], m, add)) continue;
         const char first = static_cast<char>(std::tolower(static_cast<unsigned char>(m[1].str()[0])));
         auto words = arguments(m.suffix(), code, n);
         if (first != 's') words.resize(std::min<std::size_t>(words.size(), 1));
@@ -316,10 +325,12 @@ void BuildFiles::read(const std::string& rel, const std::string& text, bool cmak
     static const std::regex made(R"(([A-Za-z0-9_.+-]*)\$\{([A-Za-z0-9_]+)\}([A-Za-z0-9_.+-]*\.(c|cc|cpp|cxx|c\+\+|C|cu|mm))(?![A-Za-z0-9_.]))");
     static const std::regex part(R"(\bset\s*\(\s*([A-Za-z0-9_]+)\s+"?([A-Za-z0-9_.+-]*\$\{[^\s")]*))", std::regex::icase), variable(R"(\$\{[^}]*\})");
     for (const auto& line : code)
-        if (std::smatch m; std::regex_search(line, m, part))
+        if (std::smatch m; search(line, m, part))
             if (std::string p = std::regex_replace(m[2].str(), variable, "*"); p.find_first_not_of('*') != p.npos) parts_[m[1]].push_back(std::move(p));
     for (std::size_t n = 0; n < code.size(); ++n)
-        for (std::sregex_iterator m(code[n].begin(), code[n].end(), made), end; m != end; ++m) made_.push_back({(*m)[1], (*m)[3], (*m)[2], rel + ":" + std::to_string(n + 1)});
+        try {
+            for (std::sregex_iterator m(code[n].begin(), code[n].end(), made), end; m != end; ++m) made_.push_back({(*m)[1], (*m)[3], (*m)[2], rel + ":" + std::to_string(n + 1)});
+        } catch (const std::regex_error&) {}  // as in search()
 }
 
 void BuildFiles::readGlobs(const std::string& rel, const std::vector<std::string>& code, const std::vector<std::string>& conditions) {
@@ -343,7 +354,7 @@ void BuildFiles::readGlobs(const std::string& rel, const std::vector<std::string
         if (placed || std::regex_search(p, sources)) globs_.push_back({p, recursive, rel + ":" + std::to_string(n + 1), conditions[n], command});
     };
     static const std::regex project(R"(^\s*project\s*\()", std::regex::icase);
-    if (std::any_of(code.begin(), code.end(), [](const std::string& l) { return std::regex_search(l, project); })) projects_.insert(cmakeSpelling(rel));
+    if (std::any_of(code.begin(), code.end(), [](const std::string& l) { std::smatch m; return search(l, m, project); })) projects_.insert(cmakeSpelling(rel));
     // add_subdirectory(${dir}) in a loop can add any directory below. An included file or a function is used from somewhere else.
     for (const auto& a : addedDirectories(code))
         if (a.pattern.find('*') != a.pattern.npos) loops_.push_back({endsWith(rel, ".cmake") || a.inBody ? "" : dir, a.pattern, rel + ":" + std::to_string(a.line)});
@@ -359,7 +370,7 @@ void BuildFiles::readGlobs(const std::string& rel, const std::vector<std::string
     }
     for (std::size_t n = 0; n < code.size(); ++n) {
         std::smatch m;
-        if (!std::regex_search(code[n], m, start)) continue;
+        if (!search(code[n], m, start)) continue;
         const bool aux = !m[1].str().empty() && std::tolower(static_cast<unsigned char>(m[1].str()[0])) == 'a';
         const auto words = arguments(m[3], code, n);
         if (!aux && !words.empty() && feedsOnlyTools(code, words[0])) continue;
