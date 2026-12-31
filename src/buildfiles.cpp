@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cctype>
 #include <deque>
+#include <iterator>
 #include <regex>
 #include <sstream>
 
@@ -237,7 +238,22 @@ std::size_t commentStart(const std::string& line) {
     return line.npos;
 }
 
-bool tokenChar(char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '-' || c == '.' || c == '+' || c == '/'; }
+bool tokenChar(char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '-' || c == '.' || c == '+' || c == '/' || static_cast<unsigned char>(c) >= 0x80; }
+
+// A name with a space or a parenthesis falls into several tokens. The last and the longest one, or the name itself.
+std::string lastToken(const std::string& name) {
+    const auto odd = std::find_if_not(name.rbegin(), name.rend(), tokenChar);
+    return std::string(odd.base(), name.end());
+}
+std::string longestToken(const std::string& name) {
+    std::string best, word;
+    for (char c : name + " ") {
+        if (tokenChar(c)) { word += c; continue; }
+        if (word.size() > best.size()) best = word;
+        word.clear();
+    }
+    return best;
+}
 
 }  // namespace
 
@@ -396,6 +412,15 @@ bool BuildFiles::aboutAnother(const Token& t, const std::string& sourceFile, boo
     return meant != sourceFile && fs::is_regular_file(root_ / meant, ec);
 }
 
+// Is this name in the line of the token? A backslash may stand before some characters.
+bool BuildFiles::lineNames(const Token& t, const std::string& name) const {
+    const auto colon = t.where.rfind(':');
+    const auto lines = splitLines(readFile(root_ / t.where.substr(0, colon)));
+    std::string line = lines.at(std::stoul(t.where.substr(colon + 1)) - 1);
+    line.erase(std::remove(line.begin(), line.end(), '\\'), line.end());
+    return line.find(name) != line.npos;
+}
+
 // Is there a way from a recorded build, or from a project of its own, to this CMake file? In doubt, yes.
 bool BuildFiles::reached(const std::string& path, std::set<std::string>& seen) const {
     const std::string file = cmakeSpelling(path);
@@ -417,7 +442,9 @@ bool BuildFiles::reached(const std::string& path, std::set<std::string>& seen) c
         if (cmakeSpelling(from) == file || others.count(t.command) || (namesOnlyTargets(t.command) && !ownCommands_.count(t.command))) return false;
         return reached(from, seen);
     };
-    if (const auto it = dirs_.find(name); it != dirs_.end())
+    const std::string word = longestToken(name);
+    if (word.empty()) return true;
+    if (const auto it = dirs_.find(word); it != dirs_.end())
         if (std::any_of(it->second.begin(), it->second.end(), counts)) return true;
     for (const auto& l : loops_) {
         const std::string from = l.where.substr(0, l.where.rfind(':'));  // empty: outside the source
@@ -444,6 +471,9 @@ Mention BuildFiles::find(const std::string& sourceFile) const {
     const bool useStem = stem.find('_') != stem.npos || stem.find('-') != stem.npos || stem.size() >= 8;
     std::vector<std::size_t> named;
     for (const auto& text : {base, stem}) if (const auto it = byText_.find(text); it != byText_.end()) named.insert(named.end(), it->second.begin(), it->second.end());
+    if (const std::string last = lastToken(base); last != base)
+        if (const auto it = byText_.find(last); it != byText_.end())
+            std::copy_if(it->second.begin(), it->second.end(), std::back_inserter(named), [&](std::size_t i) { return lineNames(tokens_[i], base); });
     std::sort(named.begin(), named.end());
     Mention best;
     auto consider = [&](Mention m) {
@@ -454,7 +484,8 @@ Mention BuildFiles::find(const std::string& sourceFile) const {
     };
     for (const std::size_t i : named) {
         const Token& t = tokens_[i];
-        const bool full = t.text == base;
+        const bool part = t.text != base && t.text != stem;  // the end of a name with a space
+        const bool full = t.text == base || part;
         if (!full && t.list) continue;
         // my_test(main) or unit/main next to that file does say something about it.
         const auto dir = fs::path(t.where).parent_path();
@@ -464,7 +495,7 @@ Mention BuildFiles::find(const std::string& sourceFile) const {
         if (t.commented && !full && stem.find('_') == stem.npos) continue;
         if (!full && t.cmake && !t.commented && (targets_.count(stem) || (namesOnlyTargets(t.command) && !ownCommands_.count(t.command)))) continue;
         const auto kind = t.commented ? Mention::Kind::Commented : t.cmake ? Mention::Kind::Conditional : Mention::Kind::OtherBuildSystem;
-        if (kind > best.kind && !aboutAnother(t, sourceFile, full)) consider({kind, t.where, *t.condition, *t.line});
+        if (kind > best.kind && (part || !aboutAnother(t, sourceFile, full))) consider({kind, t.where, *t.condition, *t.line});
     }
     if (best.kind == Mention::Kind::Conditional) return best;
     // "${name}_test.cpp" together with a list that has "db" in it means db_test.cpp.
@@ -476,7 +507,7 @@ Mention BuildFiles::find(const std::string& sourceFile) const {
         // The part may be put together itself: set(SUFFIX _${LEVEL}_${MODE})
         if (const auto p = parts_.find(m.variable); p != parts_.end() && std::any_of(p->second.begin(), p->second.end(), [&](const std::string& pattern) { return wildcardMatch(pattern, name); }))
             if (consider({Mention::Kind::Conditional, m.where, "", ""})) return best;
-        const auto known = byPath_.find(name);
+        const auto known = byPath_.find(longestToken(name));
         if (known == byPath_.end()) continue;
         for (const std::size_t i : known->second)
             if (const Token& t = tokens_[i]; t.cmake && !t.commented && (lists.count(t.command) || ownCommands_.count(t.command)) && consider({Mention::Kind::Conditional, t.where, *t.condition, ""})) return best;
