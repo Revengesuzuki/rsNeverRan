@@ -1266,6 +1266,52 @@ TEST_P(Project, TestsThatSkipThemselvesAreListed) {
     EXPECT_EQ(causes, Causes{});
 }
 
+#ifndef _WIN32
+TEST_P(Project, ChecksThatNoRunReachesAreListed) {
+    cmakeLists("add_library(o STATIC u.cpp)\ntarget_link_libraries(o GTest::gtest)\nadd_executable(t t.cpp u.cpp)\ntarget_link_libraries(t GTest::gtest_main)\nadd_test(NAME t COMMAND t --gtest_filter=-*.NotInCTest)\n");
+    write("t.cpp", gtest("#include <cstdlib>\n#include <vector>\nstatic std::vector<int> none() { return {}; }\n"
+                         "TEST(A, Loop) {\n  EXPECT_TRUE(true);\n  for (int x : none()) {\n    EXPECT_EQ(x, 1);\n  }\n}\n"
+                         "TEST(A, Early) {\n  if (!std::getenv(\"RSNR_PLEASE\")) return;\n  EXPECT_TRUE(true);\n}\n"
+                         "TEST(A, Skips) {\n  if (none().empty()) GTEST_SKIP();\n  EXPECT_TRUE(true);\n}\n"
+                         "TEST(A, NotInCTest) {\n  EXPECT_TRUE(true);\n}\n"
+                         "TEST(A, DISABLED_Off) {\n  EXPECT_TRUE(true);\n}\n"));
+    write("u.cpp", gtest("TEST(B, All) {\n  EXPECT_TRUE(true);\n  if (testing::Test::HasFailure()) FAIL();\n}\n"));
+    ASSERT_TRUE(configure("b", {"-DCMAKE_CXX_FLAGS=--coverage"}) && make());
+    ASSERT_EQ(record(), 0);
+    EXPECT_NE(said.find("This build writes coverage, but no test has run yet"), said.npos) << said;
+
+    const std::string ctest = (fs::path(RSNR_CMAKE).parent_path() / "ctest").string();
+    ASSERT_EQ(run({ctest, "-C", "Debug"}, dir.path() / "b").code, 0);
+    const Contents before = contents(dir.path());
+    ASSERT_EQ(record(), 0);
+    Contents after = contents(dir.path());
+    after.erase("b.json");
+    Contents same = before;
+    same.erase("b.json");
+    EXPECT_EQ(after, same) << "gcov must only read";
+    EXPECT_NE(said.find("in the tests that ran, 2 of 4 lines with a check were never reached"), said.npos) << said;
+    report({"--all", "b.json"});
+    EXPECT_NE(text.find("  t.cpp  A.Loop\n      line 8  EXPECT_EQ(x, 1)\n  t.cpp  A.Early\n      line 13  EXPECT_TRUE(true)\n\n"), text.npos) << text;
+
+    // The data add up over several runs.
+    ASSERT_EQ(run({ctest, "-C", "Debug"}, dir.path() / "b", std::chrono::seconds(60), {{"RSNR_PLEASE", "1"}}).code, 0);
+    ASSERT_EQ(record(), 0);
+    EXPECT_NE(said.find("1 of 4 lines"), said.npos) << said;
+
+    EXPECT_EQ(record("b", {"--gcov", "no-such-gcov"}), 0);
+    EXPECT_NE(said.find("The coverage could not be read"), said.npos) << said;
+    EXPECT_NE(said.find("no-such-gcov could not be started"), said.npos) << said;
+
+    // Built again, and not run since.
+    std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+    write("t.cpp", gtest("TEST(A, New) {\n  EXPECT_TRUE(true);\n}\n"));
+    ASSERT_TRUE(make());
+    ASSERT_EQ(record(), 0);
+    EXPECT_NE(said.find("The coverage of 1 object is older than the object"), said.npos) << said;
+    EXPECT_NE(said.find("0 of 1 lines"), said.npos) << said;
+}
+#endif
+
 TEST_P(OneGenerator, DirectoriesOnTheCommandLineAreChecked) {
     cmakeLists("add_executable(t t.cpp)\ntarget_link_libraries(t GTest::gtest_main)\nadd_test(NAME t COMMAND t)\n");
     write("t.cpp", gtest("TEST(A, One) {}\n"));

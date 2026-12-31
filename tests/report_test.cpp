@@ -52,6 +52,47 @@ TEST_F(Merge, KeepsTheBuildThatGotFurthest) {
     EXPECT_EQ(r.exitCode(), 1);
 }
 
+TEST_F(Merge, ACheckIsLostIfNoRunReachesIt) {
+    source = "#include <gtest/gtest.h>\nTEST(A, B) {\n  EXPECT_TRUE(a);\n  if (x)\n    EXPECT_EQ(b, \"::error::|\");\n}\n";
+    dir.write("t.cpp", source);
+    auto covered = [&](const std::string& job, std::set<int> reached, std::set<int> missed) {
+        const auto p = record(job, State::Runs);
+        Record r = Record::fromJson(Json::parse(readFile(p)), job);
+        r.hasCoverage = true;
+        r.checks["t.cpp"] = {std::move(reached), std::move(missed)};
+        writeFile(p, r.toJson().dump());
+        return p;
+    };
+    const auto linux = covered("one", {3}, {5}), mac = covered("two", {3, 5}, {});
+    auto r = report({linux});
+    EXPECT_EQ(r.checked, 2u);
+    ASSERT_EQ(r.lostChecks.size(), 1u);
+    EXPECT_EQ(r.lostChecks[0].line, 5);
+    EXPECT_EQ(r.lostChecks[0].test, "A.B");
+    EXPECT_EQ(r.exitCode(), 0);
+    EXPECT_NE(asText(r, false).find("1 check that no run reached; --all lists it."), std::string::npos) << asText(r, false);
+    EXPECT_NE(asText(r, true).find("line 5  EXPECT_EQ(b, \"::error::|\")"), std::string::npos) << asText(r, true);
+    EXPECT_NE(asMarkdown(r).find("| A.B | t.cpp:5 EXPECT\\_EQ(b, \"::error::\\|\") |"), std::string::npos) << asMarkdown(r);
+    EXPECT_EQ(asAnnotations(r), "");
+    EXPECT_EQ(asJson(r)["checks"]["not_reached"].items().size(), 1u);
+
+    r = report({linux}, true);
+    EXPECT_EQ(r.exitCode(), 1);
+    EXPECT_NE(asText(r, false).find("\n1 check never reached.\n"), std::string::npos) << asText(r, false);
+    EXPECT_EQ(asAnnotations(r), "::error file=t.cpp,line=5,title=1 check never reached::A.B: EXPECT_EQ(b, \"::error::|\")\n");
+
+    // One run is enough, and a job without coverage says nothing.
+    EXPECT_TRUE(report({linux, mac}, true).lostChecks.empty());
+    EXPECT_EQ(report({linux, record("three", State::Runs)}).lostChecks.size(), 1u);
+    EXPECT_FALSE(asJson(report({record("three", State::Runs)}))["checks"].isObject());
+
+    dir.write("allow", "t.cpp A.B  # only with x\n");
+    r = report({linux}, true, dir.path() / "allow");
+    EXPECT_EQ(r.exitCode(), 0);
+    EXPECT_EQ(r.checksAllowed, 1u);
+    EXPECT_TRUE(r.notes.empty());
+}
+
 TEST_F(Merge, TheOrderOfTheRecordsDoesNotMatter) {
     const auto known = record("known", State::NotBuilt);
     Json j = Json::parse(readFile(known));
