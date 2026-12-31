@@ -222,6 +222,36 @@ TEST_P(Project, SameNameInAnotherFileDoesNotHideAMissingTest) {
     EXPECT_EQ(causes, (Causes{{"Same.Name", "no-build-file"}}));
 }
 
+TEST_P(Project, ADirectNameOfTwoProgramsIsNoticed) {
+    cmakeLists("add_subdirectory(a)\nadd_subdirectory(b)\n");
+    for (const std::string d : {"a", "b"}) {
+        write(d + "/CMakeLists.txt", "add_executable(" + d + " t.cpp)\nset_target_properties(" + d + " PROPERTIES OUTPUT_NAME t)\ntarget_link_libraries(" + d + " GTest::gtest_main)\n");
+        write(d + "/t.cpp", gtest("TEST(" + d + ", One) {}\n"));
+    }
+    ASSERT_TRUE(configure());
+    ASSERT_TRUE(make());
+    ASSERT_EQ(record("b", {"--direct", "t"}), 0);
+    EXPECT_NE(said.find("--direct t names several programs: a/" + inNotes("t") + " b/" + inNotes("t")), said.npos) << said;
+    ASSERT_EQ(record("b", {"--direct", "a/" + inNotes("t")}), 0);
+    EXPECT_EQ(said.find("several programs"), said.npos) << said;
+    EXPECT_NE(said.find("recorded 2 tests, 1 of them"), said.npos) << said;
+}
+
+// util/x_test.cpp ends the path of lib/util/x_test.cpp, and both have a test in line 2.
+TEST_P(Project, AFileWithTheEndOfAnotherPathIsAnotherFile) {
+    cmakeLists("add_executable(t lib/util/x_test.cpp lib/util/y_test.cpp)\ntarget_link_libraries(t GTest::gtest_main)\nadd_test(NAME t COMMAND t)\nadd_executable(u util/x_test.cpp util/y_test.cpp)\ntarget_link_libraries(u GTest::gtest_main)\n");
+    write("lib/util/x_test.cpp", gtest("TEST(Lib, Runs) {}\n"));
+    write("util/x_test.cpp", gtest("TEST(Util, DoesNot) {}\n"));
+    write("lib/util/y_test.cpp", gtest("TEST(Same, Name) {}\n"));
+    write("util/y_test.cpp", gtest("TEST(Same, Name) {}\n"));
+    ASSERT_TRUE(configure());
+    ASSERT_TRUE(make());
+    ASSERT_EQ(record(), 0);
+    EXPECT_EQ(report(), 1);
+    EXPECT_EQ(causes, (Causes{{"Util.DoesNot", "not-in-ctest"}, {"Same.Name", "not-in-ctest"}}));
+    EXPECT_EQ(seen, 2);
+}
+
 TEST_P(Project, SameNameInTheBinaryDoesNotHideALinkerLoss) {
     cmakeLists("add_library(l STATIC copy.cpp)\ntarget_link_libraries(l GTest::gtest)\nadd_executable(t a.cpp)\ntarget_link_libraries(t l GTest::gtest_main)\nadd_test(NAME t COMMAND t)\n");
     write("a.cpp", gtest("TEST(Same, Name) {}\n"));
@@ -618,7 +648,7 @@ TEST(Record, RefusesOtherGenerators) {
 // Catch2 v2 is one header of 18,000 lines. This one answers the same questions in the same form.
 TEST_P(Project, Catch2VersionTwoFindsTestsByFileAndLine) {
     cmakeLists("add_library(l STATIC lost.cpp)\nadd_executable(t t.cpp)\ntarget_link_libraries(t l)\nadd_test(NAME t COMMAND t)\n"
-               "add_executable(escaped escaped.cpp)\nadd_test(NAME e1 COMMAND escaped [==[v\\[0\\]]==])\nadd_test(NAME e2 COMMAND escaped [==[v\\[1\\]]==])\nadd_test(NAME p COMMAND escaped p)\n");
+               "add_executable(escaped escaped.cpp)\nadd_test(NAME e1 COMMAND escaped [==[v\\[0\\]]==])\nadd_test(NAME e2 COMMAND escaped [==[v\\[1\\]]==])\nadd_test(NAME p COMMAND escaped p)\nadd_executable(twin twin/escaped.cpp)\n");
     write("catch/catch.hpp", R"(#pragma once
 #include <cstdio>
 #include <cstring>
@@ -652,13 +682,14 @@ inline int answer(int c, char** v) {
 )");
     write("t.cpp", "#include \"catch/catch.hpp\"\nTEST_CASE(\"same\", \"\") {}\n#ifdef __cplusplus\nTEST_CASE(\"slow\", \"[.slow]\") {}\n#endif\nint main(int c, char** v) { return answer(c, v); }\n");
     write("lost.cpp", "#include \"catch/catch.hpp\"\n\n\n\nTEST_CASE(\"same\", \"\") {}\n");
+    write("twin/escaped.cpp", "#include \"../catch/catch.hpp\"\n\n\nTEST_CASE(\"p\", \"\") {}\nint main(int c, char** v) { return answer(c, v); }\n");
     write("escaped.cpp", "#include \"catch/catch.hpp\"\nTEST_CASE(\"v[0]\", \"\") {}\nTEST_CASE(\"v[1]\", \"\") {}\nTEST_CASE(\"p\", \"\") {}\nint main(int c, char** v) { return answer(c, v); }\n");
     ASSERT_TRUE(configure());
     ASSERT_TRUE(make());
     ASSERT_EQ(record(), 0);
     EXPECT_EQ(report(), 1) << text;
     EXPECT_EQ(seen, 2);
-    EXPECT_EQ(causes, (Causes{{"slow", "switched-off"}, {"same", "not-linked"}, {"v[0]", "not-in-ctest"}, {"v[1]", "not-in-ctest"}})) << text;
+    EXPECT_EQ(causes, (Causes{{"p", "not-in-ctest"}, {"slow", "switched-off"}, {"same", "not-linked"}, {"v[0]", "not-in-ctest"}, {"v[1]", "not-in-ctest"}})) << text;
 }
 
 #ifdef RSNR_HAVE_CATCH2
@@ -987,6 +1018,7 @@ add_test(NAME text COMMAND text)
 add_executable(xml x.cpp)
 target_compile_definitions(xml PRIVATE XML)
 add_test(NAME xml COMMAND xml)
+add_executable(twin twin.cpp)
 add_executable(commas commas.cpp)
 add_test(NAME one COMMAND commas --test-case=one)
 add_test(NAME two COMMAND commas "--test-case=one\\, two")
@@ -1031,6 +1063,7 @@ int main(int n, char** arg) {
     const std::string main = "#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN\n#include \"doctest.h\"\n";
     write("t.cpp", main + "TEST_CASE(\"plain\") {}\nSCENARIO(\"story\") {}\nTEST_CASE_TEMPLATE(\"typed\", T, int) {}\n");
     write("x.cpp", main + "TEST_CASE(\"plain x\") {}\nSCENARIO(\"story x\") {}\nTEST_CASE_TEMPLATE(\"typed\", T, int) {}\n");
+    write("twin.cpp", main + "TEST_CASE(\"plain\") {}\n");  // CTest starts only the one in t.cpp
     write("lost.cpp", "#include \"doctest.h\"\nTEST_CASE(\"lost\") {}\nSCENARIO(\"lost story\") {}\n");
     // CMake's part of doctest writes a comma in a name as \, since 2.3.3, and doctest reads that since 2.4.7.
     write("commas.cpp", main + "TEST_CASE(\"one\") {}\nTEST_CASE(\"one, two\") {}\nTEST_CASE(\"one, three\") {}\n");
@@ -1038,7 +1071,7 @@ int main(int n, char** arg) {
     ASSERT_TRUE(make());
     ASSERT_EQ(record(), 0);
     EXPECT_EQ(report(), 1);
-    EXPECT_EQ(causes, (Causes{{"lost", "not-linked"}, {"Scenario: lost story", "not-linked"}, {"one, two", "not-in-ctest"}, {"one, three", "not-in-ctest"}})) << text;
+    EXPECT_EQ(causes, (Causes{{"plain", "not-in-ctest"}, {"lost", "not-linked"}, {"Scenario: lost story", "not-linked"}, {"one, two", "not-in-ctest"}, {"one, three", "not-in-ctest"}})) << text;
     EXPECT_EQ(seen, 7);
     EXPECT_NE(text.find("--test-case=one\\, two, which selects no test"), text.npos) << text;
     EXPECT_NE(text.find("Before version 2.4.7"), text.npos) << text;
@@ -1570,14 +1603,16 @@ TEST_P(OneGenerator, Catch2SpecsMeanWhatItDoesWithThem) {
              {"--order", "decl", "--shard-count", "2", "--shard-index", "0"}, {"--order=lex", "--shard-count", "2", "--shard-index", "1", "[x]"}, {"--shard-count=2", "--order=decl", "a one"},
              {"--shard-count", "2", "--shard-index", "1", "a one", "--order", "decl"}, {"--order", "rand", "--rng-seed", "7", "--shard-count", "2"},
              {"--list-tests"}, {"--list-tags", "[x]"}, {"--help"}, {"-h"}, {"-?"}, {"no such test"}, {"-#", "[#t]"}, {"--filenames-as-tags", "[#t]"}, {"--filenames-as-tags", "[#u]"},
-             {"a one", "a two"}, {"a one", "[y]"}, {"a one\\"}, {"a\\ one"}})
+             {"a one", "a two"}, {"a one", "[y]"}, {"a one\\"}, {"a\\ one"},
+             {"-sr", "compact"}, {"-sr", "compact", "a one"}, {"-bax", "3"}, {"-r:compact", "[y]"}, {"--order:lex", "a two"}, {"--shard-count:2", "--order:lex"}, {"-sh", "a one"}})
         compare(args);
     // Options with a value, which is no test spec. Not every version has all of them.
     int known = 0;
     for (const auto& [option, value] : std::vector<std::pair<std::string, std::string>>{
              {"-o", "o.txt"}, {"--out", "o.txt"}, {"--reporter", "compact"}, {"-n", "a two"}, {"--name", "a two"}, {"-x", "3"}, {"--abortx", "3"}, {"-w", "NoAssertions"}, {"--warn", "NoAssertions"},
              {"-d", "yes"}, {"-D", "1"}, {"--min-duration", "1"}, {"--section", "a two"}, {"-v", "high"}, {"--verbosity", "high"}, {"--colour-mode", "none"}, {"--use-colour", "no"},
-             {"--wait-for-keypress", "never"}, {"--benchmark-samples", "2"}, {"--benchmark-resamples", "2"}, {"--benchmark-confidence-interval", "0.5"}, {"--benchmark-warmup-time", "1"}})
+             {"--wait-for-keypress", "never"}, {"--benchmark-samples", "2"}, {"--benchmark-resamples", "2"}, {"--benchmark-confidence-interval", "0.5"}, {"--benchmark-warmup-time", "1"},
+             {"-g", "0"}, {"--generator-index", "0"}, {"-p", "c:x"}, {"--path-filter", "c:x"}, {"--premature-exit-guard-file", "guard"}})
         if (!ran("t", {option, value, "a one"}).empty()) {
             compare({option, value, "a one"});
             ++known;

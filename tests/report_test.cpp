@@ -527,6 +527,26 @@ TEST(BuildFiles, KnowsTheConditionAroundAFile) {
     for (const auto& [name, condition] : conditions) EXPECT_EQ(b.find(name + "_test.cpp").condition, condition) << name;
 }
 
+TEST(BuildFiles, ReadsTheFirstLineAfterAByteOrderMark) {
+    TempDir d;
+    d.write("CMakeLists.txt", "project(p)\n");
+    d.write("examples/CMakeLists.txt", "\xEF\xBB\xBFproject(examples)\nadd_executable(a a_test.cpp)\n");
+    d.write("more.cmake", "\xEF\xBB\xBFif(NET)\nadd_executable(b b_test.cpp)\nendif()\n");
+    const BuildFiles b(d.path(), {}, {"CMakeLists.txt"});
+    EXPECT_EQ(b.find("examples/a_test.cpp").kind, Mention::Kind::Conditional) << "a project of its own";
+    EXPECT_EQ(b.find("b_test.cpp").condition, "if(NET)");
+}
+
+TEST(BuildFiles, AConditionIsACommand) {
+    TempDir d;
+    d.write("CMakeLists.txt", "project(p)\nset(help \"\nif (you read this)\n\")\nset(more [[\nif (b)\n]])\nfile(GLOB all t/*.cpp)\nadd_executable(t ${all})\n");
+    d.write("more.cmake", "if\t(NET)\nadd_executable(b b_test.cpp)\nendif\t()\nadd_executable(c c_test.cpp)\n");
+    const BuildFiles b(d.path(), {}, {"CMakeLists.txt"});
+    EXPECT_EQ(b.find("t/new.cpp").kind, Mention::Kind::Nowhere) << "this glob had its chance";
+    EXPECT_EQ(b.find("b_test.cpp").condition, "if\t(NET)");
+    EXPECT_EQ(b.find("c_test.cpp").condition, "");
+}
+
 TEST(BuildFiles, KnowsWhereAGlobLooks) {
     TempDir d;
     d.write("CMakeLists.txt", "add_subdirectory(a)\n");

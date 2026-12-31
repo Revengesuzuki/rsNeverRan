@@ -37,6 +37,14 @@ TEST(Scan, KeepsGoingAfterCharLiteralsAndDigitSeparators) {
     EXPECT_EQ(names("char q = '\"'; int n = 1'000'000; int h = 0xFF'FF; char e = '\\'';\nTEST(A, B) {}\n"), Names{"A.B"});
 }
 
+TEST(Scan, ReadsTheFirstLineAfterAByteOrderMark) {
+    const auto f = scanText("x.cpp", "\xEF\xBB\xBF#include <gtest/gtest.h>\nTEST(A, B) {}\n");
+    EXPECT_EQ(f.includes, std::vector<std::string>{"gtest/gtest.h"});
+    ASSERT_EQ(f.tests.size(), 1u);
+    EXPECT_EQ(f.tests[0].line, 2);
+    EXPECT_EQ(scanText("x.cpp", "\xEF\xBB\xBF#if X\nTEST(A, B) {}\n#endif\n").tests.at(0).guard, "1:#if X");
+}
+
 TEST(Scan, NeedsABody) {
     EXPECT_EQ(names("TEST(A, Declared);\nx = TEST(A, Call) + 1;\nobj.TEST(A, Member) {}\nTEST(A, B) // why\n{}\n"), Names{"A.B"});
 }
@@ -168,6 +176,20 @@ TEST(ScanTree, ReadsEveryFileThatCMakeCompilesAsCpp) {
     for (std::size_t i = 0; i < kinds.size(); ++i) dir.write(std::to_string(i) + "." + kinds[i], "#include <gtest/gtest.h>\nTEST(A, B) {}\n");
     dir.write("no.c", "TEST(A, B) {}\n");
     EXPECT_EQ(scanTree(dir.path(), {}).testCount(Framework::GoogleTest), kinds.size());
+}
+
+TEST(ScanTree, ReadsOneDirectoryInsideASkippedOne) {
+    TempDir d;
+    for (const char* f : {"third_party/ours/a/t.cpp", "third_party/ours/b/t.cpp", "third_party/theirs/t.cpp", "third_party/t.cpp", "out/gen/t.cpp", "out/t.cpp", "t.cpp"}) d.write(f, "#include <gtest/gtest.h>\nTEST(A, B) {}\n");
+    d.write(".gitignore", "out/\n");
+    if (run({"git", "init", "-q"}, d.path()).code != 0) GTEST_SKIP() << "no git";
+    ScanOptions o;
+    o.include = {"third_party/ours/a", "out/gen"};
+    const auto t = scanTree(d.path(), o);
+    std::vector<std::string> read;
+    for (const auto& [name, _] : t.files) read.push_back(name);
+    EXPECT_EQ(read, (std::vector<std::string>{"out/gen/t.cpp", "t.cpp", "third_party/ours/a/t.cpp"}));
+    EXPECT_EQ(t.skippedDirs, (std::vector<std::string>{"third_party/ours/b", "third_party/theirs"}));
 }
 
 TEST(ScanTree, SkipsWhatGitIgnores) {
