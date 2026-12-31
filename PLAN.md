@@ -34,11 +34,9 @@ An uninstantiated `TEST_P` gets no cause of its own, because GoogleTest already 
 
 | Until | Work |
 |---|---|
-| 28 Dec 2026 | Plan, licence, project skeleton |
-| 3 Jan 2027 | Source reader and `record` |
-| 10 Jan 2027 | `report`, GitHub Action, first working version |
-| 20 Jan 2027 | macOS and Windows trials, false alarms measured on at least 20 projects |
-| 23 Jan 2027 | Audit and bug fixes only from the 21st, last version ready |
+| 5 Jan 2027 | Work that is already begun, and the last gaps. No new feature that takes longer than two days |
+| 14 Jan 2027 | From the 6th only audits and bug fixes. 3.0.0 comes out as soon as the gate below is passed, on the 14th at the latest |
+| 17 Jan 2027 | README compared with 3.0.0 and renewed |
 
 Goal for the field test: at least 90% of the findings checked by hand are real.
 
@@ -58,7 +56,12 @@ To run the whole suite, choose `all` and enter `.` as the name. Without the `.`,
 
 1. Try the Visual Studio generator on other people's projects on a Windows computer. Their names must not go into Actions, and there is no such computer to use yet.
 2. Bazel, Meson and Xcode are not planned.
-3. From 21 January only audit and bug fixes.
+3. Pass the gate for 3.0.0:
+   - Two complete audits in a row find nothing. The first one began on 31 December. Done so far: `json.cpp`, `util.cpp`, `report.cpp`, `main.cpp`, `buildfiles.cpp` and `run_*.cpp` read, and broken, empty, very large and hostile records, allow files, source trees, CTest answers and test lists tried with the address and undefined behaviour sanitizers. It found errors, so it does not count as one of the two. Still to read: `record.cpp`, `scan.cpp`, `build_*.cpp`, `action.yml` and the workflows.
+   - The tests of `main` pass on every system.
+   - The released version, every command of the README and the Action are tried from a clean directory and in a separate public example.
+   - No input makes it crash or damages a file.
+   - No open pull request and no draft. README, CHANGELOG and the known limits are up to date.
 
 Twelfth trial, planned on 31 December, for the rules that are new in 0.6.6. These rules were uploaded before the first project was built.
 

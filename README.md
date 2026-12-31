@@ -177,6 +177,11 @@ A line that no longer matches anything is mentioned in the report.
 - A test file that includes no test framework may rely on a precompiled header. If nothing compiles the file, rsNeverRan judges it by the precompiled header of the tests in its directory or the ones above. If those have none, its tests are counted as "Not checked".
 - A file compiled with `DOCTEST_CONFIG_DISABLE` has no test cases. They are listed like those behind `#if`.
 
+### Not tried
+
+- The Visual Studio generator was not tried on any project of somebody else.
+- The notes about an option that GoogleTest does not understand and about tests from macros or `RegisterTest()` came with 0.6.6. None of the 18 projects recorded since then has such an option. One project of somebody else has such a test, and the note about it is right.
+
 ### Finding the cause
 
 - A file named only in a Makefile, a Jamfile, a Bazel `BUILD` file or a Visual Studio project is listed, not reported, even if nobody uses that file any more.
