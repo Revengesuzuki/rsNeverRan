@@ -27,6 +27,7 @@ add_library(rsnr STATIC
   src/json.cpp
   src/record.cpp
   src/report.cpp
+  src/results.cpp
   $<IF:$<PLATFORM_ID:Windows>,src/run_windows.cpp,src/run_posix.cpp>
   src/scan.cpp
   src/util.cpp)

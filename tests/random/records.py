@@ -10,10 +10,10 @@ def fnv(b):
         if c==13: continue
         h=((h^c)*1099511628211)&(2**64-1)
     return '%016x'%h
-ST=['runs','off','not-in-ctest','not-linked','compiled-out','unclear','not-built','not-compiled']
-CA={'off':'switched-off','not-in-ctest':'not-in-ctest','not-linked':'not-linked','compiled-out':'compiled-out','unclear':'unclear','not-built':'target-not-built'}
+ST=['runs','skipped','off','not-in-ctest','not-linked','compiled-out','unclear','not-built','not-compiled']
+CA={'skipped':'skipped','off':'switched-off','not-in-ctest':'not-in-ctest','not-linked':'not-linked','compiled-out':'compiled-out','unclear':'unclear','not-built':'target-not-built'}
 HARD={'no-build-file','commented-out','directory-not-added','target-not-built','not-in-ctest','not-linked'}
-SOFT={'condition-false','other-build-system','compiled-out'}
+SOFT={'skipped','condition-false','other-build-system','compiled-out'}
 FW=['GoogleTest']*6+['Catch2','doctest','Boost.Test','unknown framework']
 def wild(p,s): return re.fullmatch(''.join('.*' if c=='*' else '.' if c=='?' else re.escape(c) for c in p),s,re.S) is not None
 bad=0
@@ -73,7 +73,7 @@ for seed in range(int(sys.argv[2]),int(sys.argv[3])):
         if not known: unk+=1;continue
         b=min(ST.index(t['state']) for t in known)
         st=ST[b]
-        any_c|=b<6
+        any_c|=b<ST.index('not-built')
         if st=='runs': seen+=1;continue
         hit=False
         for R in rules:

@@ -14,13 +14,14 @@ namespace rsnr {
 namespace {
 
 struct CauseText { Cause cause; const char* id; const char* title; };
-constexpr std::array<CauseText, 11> kCauses{{
+constexpr std::array<CauseText, 12> kCauses{{
     {Cause::NoBuildFile, "no-build-file", "File is named in no build file"},
     {Cause::CommentedOut, "commented-out", "File is commented out in the build files"},
     {Cause::NotAdded, "directory-not-added", "File is named in a CMakeLists.txt that is never used"},
     {Cause::NotBuilt, "target-not-built", "Target exists but was never built"},
     {Cause::NotInCTest, "not-in-ctest", "Built, but CTest does not start it"},
     {Cause::NotLinked, "not-linked", "Compiled, but missing from the test binary"},
+    {Cause::Skipped, "skipped", "Started, but skipped itself in every recorded run"},
     {Cause::ConditionFalse, "condition-false", "CMake names the file, but not in a recorded configuration"},
     {Cause::OtherBuildSystem, "other-build-system", "Named only in files rsNeverRan does not interpret"},
     {Cause::CompiledOut, "compiled-out", "Removed by #if in every recorded build"},
@@ -262,6 +263,7 @@ Report makeReport(const ReportOptions& options) {
         e.why = t.evidence;
         if (records.size() > 1 && t.state != State::NotCompiled) e.why += " (" + furthest[key] + ")";
         switch (t.state) {
+            case State::Skipped: e.cause = Cause::Skipped; break;
             case State::Off: e.cause = Cause::Off; break;
             case State::NotInCTest: e.cause = Cause::NotInCTest; break;
             case State::NotLinked: e.cause = Cause::NotLinked; break;

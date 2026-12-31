@@ -58,15 +58,21 @@ What each version changed is in [CHANGELOG.md](CHANGELOG.md).
 
 0.6.11 is out (31 December), with what the fourth audit found, and a failing test for each error.
 
-0.6.12 brings what the fifth audit found, again with a failing test for each error. A release has no files of its own, only the source archives that GitHub makes from the tag, so there is no program in it that somebody would have to trust.
+0.6.12 is out (31 December), with what the fifth audit found, again with a failing test for each error. A release has no files of its own, only the source archives that GitHub makes from the tag, so there is no program in it that somebody would have to trust.
 
 The programs that make random input for the audits are in `tests/random`, each with its call in the first lines. They run on Linux, only by hand and not in CI. A new audit should take new seeds.
 
 To run the whole suite, choose `all` and enter `.` as the name. Without the `.`, a run for `windows` leaves out the tests with Visual Studio's generator.
 
+1.0.0 brings tests that skip themselves. Everything before it asks whether CTest would start a test. But a suite is also green if each CI job lacks what a test needs and the test ends with `GTEST_SKIP()`. That is the question of this project, "which tests never ran?", and no summary of CTest answers it across several jobs. The other candidates for a large feature were a comparison with an earlier record, which would show tests that vanished between two commits, and builds of Meson. They are kept for 2.0.0 and 3.0.0.
+
+How it works: `results.cpp` reads `LastTest.log`, in which CTest keeps the whole output of each entry. The JUnit file of CTest was not taken, because it cuts the output of a passed entry after 1,024 bytes. A test is called skipped only if every entry that starts it says so. `tests/random/skips.py` compares that with what the tests themselves write down.
+
+1.0.0 is out (31 December). Before that, CI passed on all systems, the code was read once from beginning to end with the new feature, and the random programs ran with new seeds from 1,300,000 on. `targets.py` found one error that is older than 1.0.0: a file in `third_party/` could stand for one with the same name and a test in the same line. It has a failing test now and is corrected, and after that the changed code was read again and the random programs ran once more. `records.py` had an error in its own rules, which had not been told about skipped tests. Four projects of other people were recorded after their tests had run. In one of them five tests skip themselves, all five were named, and the log of CTest agrees. The Action ran in [rsNeverRan-example](https://github.com/Revengesuzuki/rsNeverRan-example) with nothing but `contents: read`, on Linux, macOS and Windows.
+
 1. Try the Visual Studio generator on other people's projects on a Windows computer. Their names must not go into Actions, and there is no such computer to use yet.
 2. Bazel, Meson and Xcode are not planned.
-3. Pass the gate for 1.0.0.
+3. 2.0.0, see below.
 
 Main versions come one after the other, 1.0.0, 2.0.0 and 3.0.0, and each brings one large new feature that somebody who uses the program notices. Corrections, audits and documentation only raise the small numbers. Before each main version:
 

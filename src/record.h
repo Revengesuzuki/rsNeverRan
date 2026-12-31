@@ -12,6 +12,7 @@ namespace rsnr {
 // What one build did with one test, best outcome first.
 enum class State {
     Runs,         // listed by a test binary, and by CTest when the build uses CTest
+    Skipped,      // the same, but it skipped itself in every run that CTest has a log of
     Off,          // DISABLED_, hidden tag, or DISABLED in CTest
     NotInCTest,   // listed by a binary that CTest does not start
     NotLinked,    // compiled, but the object never reached a binary
@@ -36,6 +37,7 @@ struct Record {
     std::string job;
     std::string system;
     bool usesCTest = false;
+    bool hasLog = false;  // of a run of the tests
     std::vector<std::string> notes;
     std::vector<std::string> skippedDirs;
     std::vector<std::string> cmakeFiles;        // CMake files of the project this build read
@@ -55,6 +57,7 @@ struct RecordOptions {
     std::string configuration;         // Debug, Release, ... in a build directory that has several
     std::vector<std::string> direct;   // binaries CI starts without CTest
     std::vector<std::string> ctestArgs;
+    std::vector<fs::path> logs;        // more logs of CTest than the one in the build directory
     std::chrono::seconds listTimeout{60};
     ScanOptions scan;
 };

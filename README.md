@@ -8,7 +8,7 @@ $ rsneverran record --build build --job linux -o linux.json
 recorded 3 tests, 1 of them in this build
 
 $ rsneverran report --source . linux.json
-rsNeverRan 0.6.12, 1 recorded build: linux
+rsNeverRan 1.0.0, 1 recorded build: linux
 
        3  tests in the source
        1  in at least one recorded build
@@ -59,9 +59,37 @@ CMake 3.16 to 4.5 made the Makefile builds.
 
 With the Visual Studio generator, only this repository and the projects of its test suite have been recorded, and no project of anybody else. One of the test projects is larger and mixes object libraries, unity builds, precompiled headers, shared libraries, renamed programs and file names with spaces. Every generator gives the same result for it. The ClangCL toolset, C++20 modules, and Debug and Release in one build directory were tried with one small project each.
 
+## Tests that skip themselves
+
+`GTEST_SKIP()` ends a test, and CTest calls the suite passed. If the graphics card, the server or the environment variable that the test asks for is missing in every CI job, it has never run, and nobody is told. CTest keeps what the programs wrote in `Testing/Temporary/LastTest.log`, so run your tests before `record`, and it reads that:
+
+```console
+$ ctest --test-dir build
+100% tests passed, 0 tests failed out of 2
+
+$ rsneverran record --build build --job linux -o linux.json
+recorded 3 tests, 2 of them in this build. 1 more skipped itself when CTest ran them
+
+$ rsneverran report --source . --all linux.json
+rsNeverRan 1.0.0, 1 recorded build: linux
+
+       3  tests in the source
+       2  in at least one recorded build
+       1  Started, but skipped itself in every recorded run (not a failure)
+
+Started, but skipped itself in every recorded run
+  tests/render_test.cpp  1 test
+    it skipped itself: no graphics card
+      line 3  Render.Shadows
+
+No failure; 1 test not in any recorded build for the reasons above.
+```
+
+One job in which the test comes to its end is enough. With `--strict` such a test fails the run, and `--allow` accepts it with a reason. This works with GoogleTest, with `SKIP()` of Catch2, and with a precondition of Boost.Test if the program is started with `--log_level=test_suite` or more. doctest has nothing like it. CTest keeps only the log of its last run. If you start it several times, copy the log in between and add the copies with `--log FILE`. Without a log every test that CTest starts counts, as before.
+
 ## One record per CI job
 
-A test for Windows is never in your Linux build, and that is fine as long as some job has it. So run `record` in each job, after the build and before anything changes the source, and give all the files to one `report`:
+A test for Windows is never in your Linux build, and that is fine as long as some job has it. So run `record` in each job, after the tests and before anything changes the source, and give all the files to one `report`:
 
 ```sh
 rsneverran report --source . linux.json windows.json
@@ -89,7 +117,7 @@ If you interrupt `record` or CI cancels it, it cleans up first and stops the pro
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/action-light.webp"><img align="right" width="110" src="docs/images/art/action-dark.webp" alt=""></picture>
 
-`record` goes after the build step of each job, and one more job merges the files:
+`record` goes after the test step of each job, and one more job merges the files:
 
 ```yaml
 jobs:
@@ -103,7 +131,8 @@ jobs:
       # install Ninja and your libraries, then:
       - run: cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=${{ matrix.compiler }}
       - run: cmake --build build
-      - uses: Revengesuzuki/rsNeverRan@v0.6.12
+      - run: ctest --test-dir build --output-on-failure
+      - uses: Revengesuzuki/rsNeverRan@v1.0.0
         with:
           command: record
           job: ${{ matrix.compiler }}
@@ -120,7 +149,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: records
-      - uses: Revengesuzuki/rsNeverRan@v0.6.12
+      - uses: Revengesuzuki/rsNeverRan@v1.0.0
         with:
           command: report
           records: records/*/rsneverran.json
@@ -142,6 +171,7 @@ The report prints one GitHub annotation per file and writes a table to the job s
 | CMake names the file under a condition no recorded build met | with `--strict` |
 | Only a file rsNeverRan does not interpret names it, such as a Makefile, a Jamfile or a Bazel `BUILD` file | with `--strict` |
 | `#if` removed the test in every recorded build | with `--strict` |
+| The test skipped itself every time that CTest ran it | with `--strict` |
 | `DISABLED_`, a hidden tag, or `DISABLED` in CTest | no |
 
 A test that is only listed appears in the report, but the exit code stays 0. Exit code 2 means something could not be checked: an unfinished build, a binary that would not list its tests, a record from another commit, a build with none of the tests in it, or a project that calls `enable_testing()` and then registers no test. It never counts as a pass.
@@ -192,6 +222,18 @@ A line that no longer matches anything is mentioned in the report.
 
 - The Visual Studio generator was not tried on any project of somebody else.
 - The notes about an option that GoogleTest does not understand and about tests from macros or `RegisterTest()` came with 0.6.6. None of the 18 projects recorded since then has such an option. One project of somebody else has such a test, and the note about it is right.
+
+### Tests that skip themselves
+
+In doubt a test counts as run. That is so
+
+- if only a section of a Catch2 test calls `SKIP()`, because its report does not say whether another section ran,
+- with `--gtest_brief=1`, a listener that replaces GoogleTest's own output, or a reporter of Catch2 other than `console`, because the names of skipped tests are not in the output,
+- if a program ends before it starts a test and CTest calls that skipped because of `SKIP_RETURN_CODE`,
+- if CI starts the program without CTest,
+- if the program was built again after the last run of CTest. There is a note then.
+
+A test that does part of its work before it skips itself is listed too.
 
 ### Finding the cause
 

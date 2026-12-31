@@ -13,6 +13,7 @@
 
 #include "buildfiles.h"
 #include "buildsystem.h"
+#include "results.h"
 #include "version.h"
 
 namespace rsnr {
@@ -28,6 +29,8 @@ struct Listed {  // one test as a binary reports it
     bool inSource = false;  // a test in the source was found for it
     bool inCTest = false;
     bool offInCTest = false;
+    bool ran = false;          // started by an entry, and no log says that it skipped itself
+    std::string skipped;       // what the log says otherwise
 };
 
 struct BoostUnit {  // a case or a suite of Boost.Test, in the order of the program
@@ -61,6 +64,7 @@ struct Object {
 };
 
 struct CTestEntry {
+    std::string name;
     std::vector<std::string> command;
     Environment env;
     std::string cwd;
@@ -235,6 +239,7 @@ public:
         tree_ = scanTree(source_, opt_.scan);
         readGraph();
         readCTest();
+        for (const auto& l : opt_.logs) if (!readLog(l)) throw CannotCheck(l.string() + " has no test run of CTest in it");
         for (auto& b : binaries_) list(b);
         for (const auto& d : opt_.direct) {
             std::string all;
@@ -247,6 +252,7 @@ public:
         r.job = opt_.job;
         r.system = system_;
         r.usesCTest = !ctest_.empty();
+        r.hasLog = !logs_.empty();
         r.skippedDirs = tree_.skippedDirs;
         r.targets.assign(targets_.begin(), targets_.end());
         r.cmakeFiles = cmakeFiles_;
@@ -471,6 +477,50 @@ private:
         for (const auto& d : testDirs_) {
             if (d != build_) notes_.push_back("CTest is switched on in " + d.lexically_relative(build_).generic_string() + " and not above it, so ctest finds tests only when started there");
             readCTest(d);
+            readLog(d / "Testing/Temporary/LastTest.log");
+        }
+    }
+
+    struct Log {
+        fs::path path;
+        fs::file_time_type time;
+        std::map<std::string, Results> entries;
+    };
+    // CTest writes down there what the programs said when it last ran them.
+    bool readLog(const fs::path& path) {
+        std::error_code ec;
+        const auto time = fs::last_write_time(path, ec);
+        if (ec) return false;
+        auto entries = readTestLog(readFile(path));
+        if (entries.empty()) return false;
+        logs_.push_back({path, time, std::move(entries)});
+        return true;
+    }
+
+    void start(Listed& t) {
+        t.inCTest = true;
+        if (!logs_.empty()) started_.push_back(&t);
+    }
+    // What do the logs say about the tests that this entry has just started?
+    void lookUp(const Binary& b, const CTestEntry& c) {
+        const std::vector<Listed*> tests = std::exchange(started_, {});
+        if (tests.empty()) return;
+        std::error_code ec;
+        const auto built = fs::last_write_time(build_ / b.path, ec);
+        Results r;
+        for (const auto& l : logs_) {
+            const auto it = l.entries.find(c.name);
+            if (it == l.entries.end()) continue;
+            if (!ec && l.time < built) {
+                notes_.push_back(l.path.filename().string() + " is older than " + b.path + ", so it says nothing about the tests in there. Run ctest again before record");
+                continue;
+            }
+            r.add(it->second);
+        }
+        for (auto* t : tests) {
+            std::string why;
+            if (!r.skips(t->name, why)) t->ran = true;
+            else if (t->skipped.empty()) t->skipped = "it skipped itself" + (why.empty() ? "" : ": " + brief(why));
         }
     }
 
@@ -500,6 +550,7 @@ private:
         }
         for (const auto& t : j["tests"].items()) {
             CTestEntry c;
+            c.name = t["name"].string();
             for (const auto& a : t["command"].items()) c.command.push_back(a.string());
             for (const auto& p : t["properties"].items()) {
                 const auto& name = p["name"].string();
@@ -759,16 +810,22 @@ private:
     void credit(Binary& b, const std::vector<std::pair<const CTestEntry*, std::size_t>>& starts) {
         std::map<std::string, std::vector<Listed*>> byName;
         for (auto& t : b.tests) byName[b.catch2 ? lower(t.name) : noBackslash(t.name)].push_back(&t);
-        auto mark = [](Listed& t, bool disabled, bool alsoOff) {
+        auto mark = [this](Listed& t, bool disabled, bool alsoOff) {
             if (disabled) t.offInCTest = true;
-            else { t.inCTest = true; if (alsoOff) t.off = false; }
+            else { start(t); if (alsoOff) t.off = false; }
         };
         std::map<std::vector<std::string>, std::string> helps;  // GoogleTest: options, and the one that makes it show its help
         std::chrono::steady_clock::duration asked{};  // time spent on asking the program what a filter means
         auto selectsNothing = [&](const CTestEntry* c, const std::string& filter) {
             if (!c->disabled) b.empty.push_back(filter);
         };
+        const CTestEntry* before = nullptr;
+        auto next = [&](const CTestEntry* c) {
+            if (before) lookUp(b, *before);
+            before = c;
+        };
         for (const auto& [c, at] : starts) {
+            next(c);
             const GtestOptions g = b.gtest ? gtestOptions(c, at) : GtestOptions{};
             std::vector<std::string> rest = b.gtest ? g.rest : std::vector<std::string>(c->command.begin() + static_cast<std::ptrdiff_t>(at) + 1, c->command.end());
             if (b.catch2) rest = oneByOne(rest);
@@ -845,6 +902,7 @@ private:
             for (const auto& x : chosen)
                 if (auto it = byName.find(lower(x.name)); it != byName.end()) for (auto* t : it->second) mark(*t, c->disabled, true);
         }
+        next(nullptr);
         if (b.empty.empty()) return;
         std::string why;
         if (b.knowsCommas == false) why = ". Before version 2.4.7 it cannot select a test with a comma in its name";
@@ -913,7 +971,7 @@ private:
             only = key == "tc" || key == "test-case" ? a.substr(std::min(a.size(), a.find('=') + 1)) : "";
         }
         if (noRun[0].value_or(noRun[1].value_or(noRun[2].value_or(false)))) return {};
-        auto start = [&](Listed& t) { if (c->disabled) t.offInCTest = true; else { t.inCTest = true; t.off = false; } };
+        auto start = [&](Listed& t) { if (c->disabled) t.offInCTest = true; else { this->start(t); t.off = false; } };
         if (chosen.empty()) {
             for (auto& t : b.tests) if (!t.off) start(t);
             return {};
@@ -1033,7 +1091,7 @@ private:
         }
         // The variable is read only without the option.
         if (!given) for (const auto& [k, v] : c->env) if (k == "BOOST_TEST_RUN_FILTERS" && v) add(*v);
-        auto start = [&](Listed& t) { if (c->disabled) t.offInCTest = true; else { t.inCTest = true; t.off = false; } };
+        auto start = [&](Listed& t) { if (c->disabled) t.offInCTest = true; else { this->start(t); t.off = false; } };
         for (const auto& f : filters)
             if (f.empty() || f.find_first_of("!+@") != f.npos) {
                 notes_.push_back(b.path + ": some CTest entries use a test filter that could not be resolved; all its tests are counted as started");
@@ -1413,6 +1471,7 @@ private:
                 if (!sameTest(t, l, b)) continue;
                 l.inSource = true;
                 if (l.off) set(State::Off, "switched off in " + b.path);
+                else if (l.inCTest && !l.ran && !l.skipped.empty()) set(State::Skipped, l.skipped);
                 else if (l.inCTest) set(State::Runs, b.path);
                 else if (ctest_.empty()) {
                     if (r.state <= State::NotInCTest) continue;
@@ -1477,7 +1536,17 @@ private:
     // Is this the file that a program names? The path of one may be the end of that of another.
     bool isFile(const std::string& file, const std::string& listed) {
         const std::string there = insideTree(slashes(listed));
-        return compiled_.count(there) ? there == file : samePath(file, listed);
+        return isHere(listed) ? there == file : samePath(file, listed);
+    }
+    // Is the file where the program says? If not, it was built from somewhere else, and only the end of the path counts.
+    bool isHere(const std::string& listed) {
+        const auto [it, isNew] = here_.try_emplace(listed);
+        if (isNew) {
+            const std::string there = insideTree(slashes(listed));
+            std::error_code ec;
+            it->second = !there.empty() && (compiled_.count(there) || fs::is_regular_file(source_ / there, ec));
+        }
+        return it->second;
     }
 
     // Every file that includes this one, directly or through others.
@@ -1554,7 +1623,7 @@ private:
             const bool here = l.line >= t.line && l.line <= t.endLine;
             if (here && isFile(t.file, l.file)) return !isOfNeighbour(t, l, listed);
             // Letters outside ASCII reach the list in another encoding, or as question marks.
-            if (here && !compiled_.count(insideTree(slashes(l.file))) && samePath(asciiOnly(t.file), asciiOnly(l.file)) && asciiOnly(listed) == asciiOnly(g ? t.fullName() : t.name)) return true;
+            if (here && !isHere(l.file) && samePath(asciiOnly(t.file), asciiOnly(l.file)) && asciiOnly(listed) == asciiOnly(g ? t.fullName() : t.name)) return true;
             // doctest reports the line, and the file, that instantiates a template.
             if (t.framework == Framework::Doctest && t.needsInstance()) return (startsWith(listed, t.name + "<") || startsWith(listed, "  " + t.name + "<")) && mayHold(b, t.file);
             // Older GoogleTest reports the INSTANTIATE line for TEST_P.
@@ -1641,6 +1710,8 @@ private:
     fs::path cmakeModules_;  // what CMake itself brings
     SourceTree tree_;
     std::vector<CTestEntry> ctest_;
+    std::vector<Log> logs_;
+    std::vector<Listed*> started_;  // by the entry that credit() looks at
     std::optional<std::map<std::string, std::string>> steps_;        // program -> what starts it besides CTest
     std::vector<Binary> binaries_;
     std::map<std::string, Object> objects_;                          // objects that hold tests
@@ -1649,6 +1720,7 @@ private:
     std::map<std::string, std::pair<std::string, bool>> library_;    // object -> library, is it static
     std::set<std::string> missing_;                                   // programs that were not built
     std::map<std::string, std::string> notBuilt_;                    // source file -> missing object
+    std::map<std::string, bool> here_;                               // files that programs name
     std::map<std::string, std::string> pathCache_, byFoldedName_, bytes_;
     std::map<std::string, std::vector<std::string>> includers_;
     std::map<std::string, std::vector<const SourceTest*>> catchByName_;
@@ -1657,7 +1729,7 @@ private:
 };
 
 const std::pair<State, const char*> kStates[] = {
-    {State::Runs, "runs"}, {State::Off, "off"}, {State::NotInCTest, "not-in-ctest"}, {State::NotLinked, "not-linked"},
+    {State::Runs, "runs"}, {State::Skipped, "skipped"}, {State::Off, "off"}, {State::NotInCTest, "not-in-ctest"}, {State::NotLinked, "not-linked"},
     {State::CompiledOut, "compiled-out"}, {State::Unclear, "unclear"}, {State::NotBuilt, "not-built"}, {State::NotCompiled, "not-compiled"}};
 
 }  // namespace
@@ -1714,6 +1786,7 @@ Json Record::toJson() const {
     j.set("job", job);
     j.set("system", system);
     j.set("ctest", usesCTest);
+    j.set("log", hasLog);
     Json n = Json::array(), d = Json::array(), h = Json::object(), t = Json::array(), c = Json::array(), g = Json::array();
     for (const auto& x : targets) g.push(x);
     j.set("targets", std::move(g));
@@ -1748,6 +1821,7 @@ Record Record::fromJson(const Json& j, const std::string& where) {
     r.job = j["job"].string();
     r.system = j["system"].string();
     r.usesCTest = j["ctest"].boolean();
+    r.hasLog = j["log"].boolean();
     for (const auto& x : j["notes"].items()) r.notes.push_back(x.string());
     for (const auto& x : j["skipped"].items()) r.skippedDirs.push_back(x.string());
     for (const auto& x : j["cmake"].items()) r.cmakeFiles.push_back(x.string());

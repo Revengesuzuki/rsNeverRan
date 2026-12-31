@@ -1211,6 +1211,61 @@ TEST_P(OneGenerator, ChangesNothingButItsOutput) {
     EXPECT_EQ(after, before);
 }
 
+// Both files have a test in the same line. The one in third_party/ is not in the report.
+TEST_P(OneGenerator, AFileOfThirdPartiesDoesNotStandForItsNamesake) {
+    cmakeLists("add_executable(theirs third_party/x_test.cpp y_test.cpp)\ntarget_link_libraries(theirs GTest::gtest_main)\nadd_test(NAME theirs COMMAND theirs)\n"
+               "add_executable(ours x_test.cpp)\ntarget_link_libraries(ours GTest::gtest_main)\nadd_test(NAME ours COMMAND ours)\n");
+    write("third_party/x_test.cpp", gtest("\nTEST(Their, One) {}\n"));
+    write("y_test.cpp", gtest("TEST(Our, Three) {}\n"));
+    write("x_test.cpp", gtest("#if X\nTEST(Our, One) {}\n#endif\nTEST(Our, Two) {}\n"));
+    ASSERT_TRUE(configure() && make());
+    ASSERT_EQ(record(), 0);
+    EXPECT_EQ(report(), 0) << text;
+    EXPECT_EQ(causes, (Causes{{"Our.One", "compiled-out"}})) << text;
+}
+
+TEST_P(Project, TestsThatSkipThemselvesAreListed) {
+    cmakeLists("add_executable(t t.cpp)\ntarget_link_libraries(t GTest::gtest_main)\ngtest_discover_tests(t)\nadd_executable(u u.cpp)\ntarget_link_libraries(u GTest::gtest_main)\nadd_test(NAME u COMMAND u)\n");
+    write("t.cpp", gtest("#include <cstdlib>\nTEST(A, Runs) {}\nTEST(A, Skips) { GTEST_SKIP() << \"no GPU\"; }\nTEST(A, OnRequest) { if (!std::getenv(\"RSNR_PLEASE\")) GTEST_SKIP(); }\n"
+                         "struct P : testing::TestWithParam<int> {};\nTEST_P(P, Some) { if (GetParam() == 1) GTEST_SKIP(); }\nTEST_P(P, None) { GTEST_SKIP() << \"never\"; }\nINSTANTIATE_TEST_SUITE_P(I, P, testing::Values(1, 2));\n"));
+    write("u.cpp", gtest("struct F : testing::Test { void SetUp() override { GTEST_SKIP() << \"no network\"; } };\nTEST_F(F, One) {}\nTEST(Before, It) {}\n"));
+    ASSERT_TRUE(configure() && make());
+    ASSERT_EQ(record(), 0);
+    EXPECT_NE(said.find("CTest has not run here yet"), said.npos) << said;
+    EXPECT_EQ(report(), 0) << text;
+    EXPECT_EQ(causes, Causes{});
+
+    const std::string ctest = (fs::path(RSNR_CMAKE).parent_path() / "ctest").string();
+    ASSERT_EQ(run({ctest, "-C", "Debug", "-j2"}, dir.path() / "b").code, 0) << "the suite must be green";
+    ASSERT_EQ(record(), 0);
+    EXPECT_NE(said.find("recorded 7 tests, 3 of them in this build. 4 more skipped themselves"), said.npos) << said;
+    EXPECT_EQ(report(), 0) << text;
+    const Causes all{{"A.Skips", "skipped"}, {"A.OnRequest", "skipped"}, {"P.None", "skipped"}, {"F.One", "skipped"}};
+    EXPECT_EQ(causes, all) << text;
+    EXPECT_EQ(report({"--strict", "b.json"}), 1);
+    EXPECT_NE(text.find("it skipped itself: no GPU"), text.npos) << text;
+    EXPECT_NE(text.find("it skipped itself: no network"), text.npos) << text;
+
+    // Another run does what this one did not. CTest keeps only the last log, so the first one is copied.
+    fs::copy_file(dir.path() / "b/Testing/Temporary/LastTest.log", dir.path() / "first.log");
+    ASSERT_EQ(run({ctest, "-C", "Debug", "-R", "OnRequest"}, dir.path() / "b", std::chrono::seconds(60), {{"RSNR_PLEASE", "1"}}).code, 0);
+    ASSERT_EQ(record(), 0);
+    EXPECT_EQ(report(), 0);
+    EXPECT_EQ(causes, Causes{}) << "this log knows one test";
+    ASSERT_EQ(record("b", {"--log", "first.log"}), 0);
+    EXPECT_EQ(report(), 0);
+    EXPECT_EQ(causes, (Causes{{"A.Skips", "skipped"}, {"P.None", "skipped"}, {"F.One", "skipped"}})) << text;
+    EXPECT_EQ(record("b", {"--log", "src/t.cpp"}), 2);
+    EXPECT_NE(said.find("has no test run of CTest in it"), said.npos) << said;
+
+    // The program is newer than what it wrote.
+    fs::last_write_time(dir.path() / "first.log", fs::file_time_type::clock::now() - std::chrono::hours(1));
+    ASSERT_EQ(record("b", {"--log", "first.log"}), 0);
+    EXPECT_NE(said.find("first.log is older than"), said.npos) << said;
+    EXPECT_EQ(report(), 0);
+    EXPECT_EQ(causes, Causes{});
+}
+
 TEST_P(OneGenerator, DirectoriesOnTheCommandLineAreChecked) {
     cmakeLists("add_executable(t t.cpp)\ntarget_link_libraries(t GTest::gtest_main)\nadd_test(NAME t COMMAND t)\n");
     write("t.cpp", gtest("TEST(A, One) {}\n"));

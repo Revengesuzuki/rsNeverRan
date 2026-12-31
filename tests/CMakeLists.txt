@@ -5,6 +5,7 @@ add_executable(rsnr_tests
   build_test.cpp
   json_test.cpp
   report_test.cpp
+  results_test.cpp
   run_test.cpp
   scan_test.cpp
   $<$<BOOL:${MSVC}>:../src/utf8.manifest>)
