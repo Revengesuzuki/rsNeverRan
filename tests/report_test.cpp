@@ -52,6 +52,23 @@ TEST_F(Merge, KeepsTheBuildThatGotFurthest) {
     EXPECT_EQ(r.exitCode(), 1);
 }
 
+TEST_F(Merge, TheOrderOfTheRecordsDoesNotMatter) {
+    const auto known = record("known", State::NotBuilt);
+    Json j = Json::parse(readFile(known));
+    Json test = j["tests"].items()[0], tests = Json::array();
+    test.set("framework", "unknown framework");
+    test.set("state", "unclear");
+    tests.push(test);
+    j.set("tests", tests);
+    dir.write("unknown.json", j.dump());
+    for (const auto& records : {std::vector<fs::path>{known, dir.path() / "unknown.json"}, {dir.path() / "unknown.json", known}}) {
+        const auto r = report(records);
+        ASSERT_EQ(r.entries.size(), 1u);
+        EXPECT_EQ(r.entries[0].cause, Cause::NotBuilt);
+        EXPECT_EQ(r.entries[0].why, "why (known)");
+    }
+}
+
 TEST_F(Merge, GuardedTestsFailOnlyWhenStrict) {
     source += "TEST(A, C) {}\n";
     dir.write("t.cpp", source);
@@ -117,6 +134,14 @@ TEST_F(Merge, AllowFileNeedsReasonsAndReportsStaleLines) {
     EXPECT_NE(r.notes[0].find("allow:3"), std::string::npos);
     dir.write("allow", "t.cpp\n");
     EXPECT_THROW(report({rec}, false, dir.path() / "allow"), CannotCheck);
+}
+
+TEST_F(Merge, EveryLineThatFitsATestIsInUse) {
+    const auto rec = record("linux", State::NotCompiled);
+    dir.write("allow", "*.cpp  # all\nt.cpp A.B  # this one\nt.cpp\t# with a tab\nt.cpp\tA.B\t# with two\n");
+    const auto r = report({rec}, false, dir.path() / "allow");
+    EXPECT_EQ(r.allowed, 1u);
+    EXPECT_EQ(r.notes, std::vector<std::string>{});
 }
 
 TEST_F(Merge, AnAllowFileMayStartWithAByteOrderMark) {

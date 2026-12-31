@@ -41,6 +41,12 @@ TEST(Scan, NeedsABody) {
     EXPECT_EQ(names("TEST(A, Declared);\nx = TEST(A, Call) + 1;\nobj.TEST(A, Member) {}\nTEST(A, B) // why\n{}\n"), Names{"A.B"});
 }
 
+TEST(Scan, KnowsUnusualBodies) {
+    EXPECT_EQ(names("TEST(A, B) try {} catch (...) {}\nTEST(A, C)\n  try // why\n{} catch (...) {}\nTEST(A, No) tryit {}\nTEST(A, No) try;\n"), (Names{"A.B", "A.C"}));
+    EXPECT_EQ(names("TEST(A, B)\n#if X /* {\n */ \\\n && Y\n{ f(); }\n# else\n{}\n#endif\nTEST(A, C)\n#pragma x\nTEST(A, D) {}\n"), (Names{"A.B", "A.D"}));
+    EXPECT_EQ(names("GTEST_TEST(A, B) {}\nGTEST_TEST_F(A, C) {}\n"), (Names{"A.B", "A.C"}));
+}
+
 TEST(Scan, IgnoresMacroDefinitions) {
     EXPECT_EQ(names("#define MY(x) \\\n  TEST(A, x) {}\nTEST(A, B) {}\n"), Names{"A.B"});
 }
@@ -156,6 +162,14 @@ TEST(ScanTree, SkipsThirdPartyCodeAndSaysSo) {
 }
 
 // A package manager may unpack its sources into a directory of the repository that Git ignores.
+TEST(ScanTree, ReadsEveryFileThatCMakeCompilesAsCpp) {
+    TempDir dir;
+    const std::vector<std::string> kinds{"C", "c++", "cc", "cpp", "cxx", "mm", "mpp", "CPP", "ixx", "cppm", "ccm", "cxxm", "c++m"};
+    for (std::size_t i = 0; i < kinds.size(); ++i) dir.write(std::to_string(i) + "." + kinds[i], "#include <gtest/gtest.h>\nTEST(A, B) {}\n");
+    dir.write("no.c", "TEST(A, B) {}\n");
+    EXPECT_EQ(scanTree(dir.path(), {}).testCount(Framework::GoogleTest), kinds.size());
+}
+
 TEST(ScanTree, SkipsWhatGitIgnores) {
     TempDir d;
     auto git = [&](std::vector<std::string> a) { a.insert(a.begin(), "git"); return run(a, d.path()).code; };
@@ -236,6 +250,7 @@ TEST(Lexer, SkipsWhatIsNoCode) {
     EXPECT_EQ(found("auto s = \"TEST_CASE(\\\"no\\\")\"; TEST_CASE(\"a\") {}\n"), V{"a@1"});
     EXPECT_EQ(found("NOT_A_TEST_CASE(\"no\") {}\nTEST_CASES(\"no\")\nTEST_CASE\n  (\n\"a\"\n, \"[x]\") {}\n"), V{"a@3 [x]"});
     EXPECT_EQ(found("TEST_CASE(\"open"), V{});
+    EXPECT_EQ(found("#define Q '\"' /* x\nTEST_CASE(\"no\") {}\n*/\n#define P '\\'' // \"\nTEST_CASE(\"a\") {}\n"), V{"a@5"});
     EXPECT_EQ(found("R\"(never closed TEST_CASE(\"no\") {}"), V{});
     EXPECT_EQ(found("/* never closed TEST_CASE(\"no\") {}"), V{});
 }
