@@ -252,6 +252,55 @@ def names():
     c.done()
 
 
+PYTHON = {
+    'pyproject.toml': '[tool.pytest.ini_options]\naddopts = "$(touch planted) `touch planted` -m \'not slow\'"\n',
+    'conftest.py': 'open("planted", "w")\ncollect_ignore = ["test_c.py"]\n',
+    'setup.py': 'open("planted", "w")\n',
+    'sitecustomize.py': 'open("planted", "w")\n',
+    'pytest.py': 'open("planted", "w")\n',
+    'tests/test_a.py': 'open("planted", "w")\nimport tests.test_b\ndef test_x(): open("planted", "w")\ndef test_y(): pass\n',
+    'tests/test_b.py': 'open("planted", "w")\nclass TestA:\n    def test_z(self): pass\n',
+    'test_c.py': 'def test_c(): pass\n',
+}
+
+
+def python():  # nothing of the project is imported, and no Python is started
+    c = Case()
+    for k, v in PYTHON.items():
+        c.write(k, v)
+    odd = ['\u00a0::error::d_test.py', '\n::error file=x::b_test.py', '##[error]f_test.py', '$(touch planted)_test.py', '-o_test.py', '\x1b[31m_test.py', "q'\"_test.py"]
+    for n in odd:
+        c.write('tests/' + n, 'def test_o(): pass\n')
+    for n in ('python', 'python3', 'pytest', 'git', 'sh'):
+        c.write(n, '#!/bin/sh\ntouch planted\nexit 1\n')
+        os.chmod(c.d + '/p/' + n, 0o755)
+    c.write('results.xml', '<testsuites><testsuite name="pytest"><testcase classname="tests.test_a" name="test_x[&#10;::error::x]"/><testcase classname="tests.test_b.TestA" name="test_z">'
+            '<skipped type="pytest.skip" message="&#10;::error::y&#27;[31m ##[error]z">w</skipped></testcase><testcase classname="::error::q" name="&#10;::error::r"/></testsuite></testsuites>')
+    log = c.d + '/log'
+    os.mkdir(log)
+    os.chmod(log, 0o777)
+    c.own()
+    record = [TOOL, 'record', '--source', '.', '--pytest', 'results.xml', '-o', c.out]
+    said = []
+    for command, code, files in ((record, 0, ['out/r.json']), ([TOOL, 'report', '--source', '.', '--github', '--all', '--json', c.d + '/out/o.json', c.out], 1, ['out/o.json'])):
+        r = c.expect('python ' + command[1], ['strace', '-f', '-qq', '-e', 'trace=execve,connect,socket', '-o', log + '/s', *command], code, files)
+        trace = open(log + '/s').read()
+        check('network', not re.search(r'(connect|socket)\(', trace), trace[:300])
+        started = {os.path.basename(x) for x in re.findall(r'execve\("([^"]+)".*= 0', trace)} - {'rsneverran'}
+        check('programs', started <= ({'git'} if command[1] == 'record' else set()), started)
+        said.append(r.stdout + r.stderr)
+    for text in said:
+        for line in re.split(r'\r\n|\n|\r', text):
+            check('an order for GitHub', not is_order(line), repr(line))
+    c.expect('both', [*record[:-1], c.out, '--build', 'build'], 0, ['out/r.json'])
+    sh('chmod', '-R', 'a-w', c.d + '/p')
+    c.expect('read-only', [*record[:-1], c.d + '/out/r2.json'], 0, ['out/r2.json'])
+    sh('chmod', '-R', 'u+w', c.d + '/p')
+    c.expect('over a source', [*record[:-1], 'tests/test_a.py'], 2, [])
+    c.expect('over the results', [*record[:-1], 'results.xml'], 2, [])
+    c.done()
+
+
 def action():
     c = Case()
     act = yaml.safe_load(open(HERE + '/../../action.yml'))
@@ -270,6 +319,12 @@ def action():
         return c.run('env', 'RUNNER_TEMP=' + c.d + '/runner', *env, 'bash', '--noprofile', '--norc', '-e', '-o', 'pipefail', script)
     check('record', start(command='record').returncode == 0)
     check('report', start(command='report').returncode == 1)
+    c.write('py/test_a.py', 'def test_x(): pass\n')
+    for n in '1', '2 b':
+        c.write(f'res/{n}.xml', '<testsuite><testcase classname="test_a" name="test_x"/></testsuite>')
+    r = start(command='record', pytest='res/*.xml\n', source='py')
+    check('pytest', r.returncode == 0 and 'recorded 1 tests, 1 of them' in r.stdout, r.stdout + r.stderr)
+    check('pytest and a build', start(command='record', pytest='res/1.xml', build='build', args='--rootdir\npy').returncode == 0)
     evil = ['$(touch planted)', '`touch planted`', '"; touch planted; "', "'; touch planted; '", 'a\ntouch planted\n', '${IFS}x', '*', '-x', '$((1+$(touch planted)))',
             '[$(touch planted)]', '{a,$(touch planted)}', 'x[$(touch planted)]', '~', '<(touch planted)', '\\', 'a"b\'c']
     for k in inputs:
@@ -282,7 +337,7 @@ def action():
 
 if sh('id', USER).returncode:
     sh('useradd', '-m', USER)
-for part in (nothing_else_changes, odd_places, signals, names, action):
+for part in (nothing_else_changes, odd_places, signals, names, python, action):
     part()
     print(part.__name__, checks, 'checks', bad, 'wrong', flush=True)
 sys.exit(bool(bad))

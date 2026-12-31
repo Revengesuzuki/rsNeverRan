@@ -11,9 +11,10 @@ def fnv(b):
         h=((h^c)*1099511628211)&(2**64-1)
     return '%016x'%h
 ST=['runs','skipped','off','not-in-ctest','not-linked','compiled-out','unclear','not-built','not-compiled']
-CA={'skipped':'skipped','off':'switched-off','not-in-ctest':'not-in-ctest','not-linked':'not-linked','compiled-out':'compiled-out','unclear':'unclear','not-built':'target-not-built'}
-HARD={'no-build-file','commented-out','directory-not-added','target-not-built','not-in-ctest','not-linked'}
-SOFT={'skipped','condition-false','other-build-system','compiled-out'}
+PY=['runs','skipped','off','replaced','class-not-collected','not-selected','not-read','left-out','other-name']
+CA={'skipped':'skipped','off':'switched-off','not-in-ctest':'not-in-ctest','not-linked':'not-linked','compiled-out':'compiled-out','unclear':'unclear','not-built':'target-not-built','replaced':'replaced','class-not-collected':'class-not-collected','not-selected':'not-selected','not-read':'file-not-collected','left-out':'left-out'}
+HARD={'no-build-file','commented-out','directory-not-added','target-not-built','not-in-ctest','not-linked','replaced','class-not-collected','not-selected','file-not-collected'}
+SOFT={'left-out','skipped','condition-false','other-build-system','compiled-out'}
 FW=['GoogleTest']*6+['Catch2','doctest','Boost.Test','unknown framework']
 def wild(p,s): return re.fullmatch(''.join('.*' if c=='*' else '.' if c=='?' else re.escape(c) for c in p),s,re.S) is not None
 bad=0
@@ -32,6 +33,12 @@ for seed in range(int(sys.argv[2]),int(sys.argv[3])):
         if r.random()<.3: L+=[(L[-1][0],'S%d.Same'%i)]
         if r.random()<.1: L+=[(9,'na me %d # x'%i)]
         files[p]=(fnv(body.encode()),L);kinds[p]=r.choice(['none','comment','cond','other','notadded'])
+    py=set()
+    if r.random()<.4:
+        for i in range(r.randint(1,3)):
+            p=r.choice(['','a/','py/'])+'test_%d.py'%i;n=r.randint(1,4);body=''.join('def test_%d(): pass\n'%k for k in range(n))
+            os.makedirs(S+'/'+os.path.dirname(p),exist_ok=True);open(S+'/'+p,'w').write(body)
+            files[p]=(fnv(body.encode()),[(k+1,'test_%d'%k) for k in range(n)]);kinds[p]='none';py.add(p)
     cm='project(p)\n';mk='';na=''
     for p,k in kinds.items():
         if ' ' in p and k!='none': kinds[p]='none'; continue
@@ -54,6 +61,7 @@ for seed in range(int(sys.argv[2]),int(sys.argv[3])):
                 if f!='unknown framework' and r.random()<.1: f='unknown framework'
                 s=whole or r.choices(ST,w)[0]
                 if f=='unknown framework': s='unclear'
+                if p in py: f='pytest';s=whole if whole in PY else r.choices(PY,w)[0]
                 T.append(dict(file=p,line=l,name=n,framework=f,state=s,evidence='e%d'%j))
         recs.append(T)
         C={}
@@ -61,7 +69,7 @@ for seed in range(int(sys.argv[2]),int(sys.argv[3])):
             for (p,l) in inside:
                 if r.random()<.8: C.setdefault(p,dict(reached=[],missed=[]))[r.choice(['reached','missed','missed'])].append(l)
             covers.append(C)
-        json.dump(dict(format=1,**(dict(checks=C) if covers and covers[-1] is C else {}),tool='rsNeverRan x',job=r.choice(['','job%d'%j,'same']),system='',ctest=True,notes=[],skipped=[],cmake=['CMakeLists.txt'],adds=[],targets=[],files={p:h for p,(h,_) in files.items()},tests=T),open(W+'/r%d.json'%j,'w'))
+        json.dump(dict(format=1,**(dict(checks=C) if covers and covers[-1] is C else {}),tool='rsNeverRan x',pytest=bool(py),job=r.choice(['','job%d'%j,'same']),system='',ctest=True,notes=[],skipped=[],cmake=['CMakeLists.txt'],adds=[],targets=[],files={p:h for p,(h,_) in files.items()},tests=T),open(W+'/r%d.json'%j,'w'))
     # expected
     exp={};unk=0;seen=allowed=0;rules=[];txt=''
     allnames=[(p,n) for p,(h,L) in files.items() for _,n in L]
@@ -78,9 +86,11 @@ for seed in range(int(sys.argv[2]),int(sys.argv[3])):
         c=[T[i] for T in recs]
         known=[t for t in c if t['framework']!='unknown framework']
         if not known: unk+=1;continue
-        b=min(ST.index(t['state']) for t in known)
-        st=ST[b]
-        any_c|=b<ST.index('not-built')
+        order=PY if c[0]['file'] in py else ST
+        b=min(order.index(t['state']) for t in known)
+        st=order[b]
+        if st=='other-name': unk+=1;continue
+        any_c|=order is PY or b<ST.index('not-built')
         if st=='runs': seen+=1;continue
         hit=False
         for R in rules:
