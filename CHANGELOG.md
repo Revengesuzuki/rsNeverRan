@@ -1,5 +1,17 @@
 # Changes
 
+## 3.0.0 (unreleased)
+
+rsNeverRan now finds [Python tests that no job ran](README.md#python-tests-that-no-job-ran). pytest reports the tests it started. It does not mention a file that no job names, a test that a later one with the same name replaces, or a class that it does not collect.
+
+- `record --pytest results.xml` reads the file of `pytest --junitxml` and compares it with the test functions in the source. No CMake build is needed. No Python is started and nothing is imported.
+- `--rootdir DIR` names the directory where pytest ran, if two fit equally well.
+- `report` merges these records like the others, also with those of builds. It has five new causes: `replaced`, `class-not-collected`, `not-selected`, `file-not-collected` and `left-out`. The last one fails the run only with `--strict`.
+- The Action has a new input `pytest`. The default of `build` is still `build`, unless `pytest` is given.
+- `report` of 2.0.0 and older cannot read a record with Python tests. Use the same version in all jobs.
+
+Nothing changes for records of CMake builds.
+
 ## 2.0.0 (31 December 2026)
 
 rsNeverRan now names [checks that no run reached](README.md#checks-that-no-run-reached): the `EXPECT_EQ` in a loop over nothing, behind an `if` that is false on every CI machine, or after an early `return`. The test ran and passed, but that line never did.

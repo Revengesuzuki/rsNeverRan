@@ -26,7 +26,9 @@ add_library(rsnr STATIC
   src/buildfiles.cpp
   src/coverage.cpp
   src/json.cpp
+  src/pytest.cpp
   src/python.cpp
+  src/python_tests.cpp
   src/record.cpp
   src/report.cpp
   src/results.cpp

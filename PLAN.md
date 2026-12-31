@@ -109,12 +109,16 @@ The program must not start Python or import anything, so it needs a reader for t
 2. Bazel, Meson and Xcode are not planned.
 3. Write 3.0.0 on the branch `python`, and then pass its gate.
 
-The reader for the source is there: `readPython()` in `python.cpp` finds every `def` and `class` that is not inside a function, with the class around it and the base classes. `tests/random/python_names.py` compares it with `ast`. In 17,859 files with 335,911 names there was no difference. Nothing uses it yet. To do, in this order:
+It is written now. `python.cpp` reads the source, `pytest.cpp` the settings and the results, and `python_tests.cpp` puts them together. What was decided on the way:
 
-- Read the result files of pytest, `<testcase classname= name= file= line=>` with `<skipped>` in it, and find the test of each in the source.
-- Which files does pytest collect: `python_files`, `python_classes`, `python_functions`, `testpaths` and `norecursedirs`.
-- `record --pytest results.xml` without a build directory, so a project with nothing but Python can use it. `report` merges those records like the others.
-- The causes: a file that no job collected, a test that a later one with the same name replaces, a class with `__init__`, a test that every job skips, and one that is not in any result for another reason.
+- Which class a name stands for depends on the line where it is used, because a file can define or import it again later. In doubt a test counts as run.
+- A file outside of `testpaths` or in `norecursedirs` is listed and does not fail the run. It is like a file behind a condition in CMake. A test that `-m` in `addopts` deselects is reported, because every job deselects it.
+- An abstract test in a base class is no test if a child class has its own.
+- If pytest could not import a file and then ran nothing, `record` stops. Otherwise every test would be reported.
+
+`tests/random/pytest_projects.py` makes random projects with all of that, runs pytest, and compares the record with what the tests write down themselves. It found three errors in the first version: the order of definitions, `del`, and `__test__ = False` in a file whose classes another file imports. `records.py`, `harmless.py` and `fuzz.cpp` know Python too.
+
+17 projects of other people were tried, see the README. The names stay out of this repository.
 
 Main versions come one after the other, 1.0.0, 2.0.0 and 3.0.0, and each brings one large new feature that somebody who uses the program notices. Corrections, audits and documentation only raise the small numbers. Before each main version:
 
