@@ -91,9 +91,9 @@ int record(Args a) {
         else if (f == "--exclude") o.scan.exclude.push_back(cleanDir(a.value()));
         else if (f == "--include") o.scan.include.push_back(cleanDir(a.value()));
         else if (f == "--timeout") {
-            const int n = std::atoi(a.value().c_str());
-            if (n < 1) throw Usage("--timeout needs a number of seconds");
-            o.listTimeout = std::chrono::seconds(n);
+            const std::string n = a.value();
+            if (n.empty() || n.size() > 6 || n.find_first_not_of("0123456789") != n.npos || std::stoi(n) == 0) throw Usage("--timeout needs a number of seconds from 1 to 999999");
+            o.listTimeout = std::chrono::seconds(std::stoi(n));
         } else if (f == "-o") out = a.value();
         else throw Usage("unknown option " + f);
     }
@@ -143,6 +143,7 @@ int report(Args a) {
 
 int main(int argc, char** argv) {
     const std::string cmd = argc > 1 ? argv[1] : "";
+    rsnr::stopTogether();
     try {
         if (cmd == "record") return record(Args(argc, argv));
         if (cmd == "report") return report(Args(argc, argv));

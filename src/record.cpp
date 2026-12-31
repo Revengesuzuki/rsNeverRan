@@ -5,7 +5,6 @@
 #include <cctype>
 #include <cstdlib>
 #include <deque>
-#include <functional>
 #include <iterator>
 #include <optional>
 #include <set>
@@ -28,7 +27,12 @@ struct Listed {  // one test as a binary reports it
     bool inSource = false;  // a test in the source was found for it
     bool inCTest = false;
     bool offInCTest = false;
-    std::vector<std::string> needs;  // Boost.Test: cases and suites that have to pass first
+};
+
+struct BoostUnit {  // a case or a suite of Boost.Test, in the order of the program
+    std::string name;                // a/b
+    std::size_t parent = 0;          // where it is in the list. The first one is the program itself
+    std::vector<std::size_t> needs;  // what has to pass first
 };
 
 struct Binary {
@@ -43,6 +47,7 @@ struct Binary {
     std::optional<bool> knowsCommas;  // doctest: does it read \, in a filter as a comma?
     std::optional<bool> knowsEscapes;  // Catch2: does it read a backslash in a spec? 2.9.2 does not.
     std::vector<Listed> tests;
+    std::vector<BoostUnit> units;
 };
 
 struct Object {
@@ -88,7 +93,6 @@ std::string noBackslash(std::string s) {
     return s;
 }
 
-// One entry of CTest's ENVIRONMENT_MODIFICATION, "NAME=operation:value".
 // a/b/c.cpp: a/b and a. The root counts only for a file that is right in it.
 std::vector<std::string> directoriesOf(const std::string& file) {
     std::vector<std::string> v;
@@ -97,6 +101,7 @@ std::vector<std::string> directoriesOf(const std::string& file) {
     return v;
 }
 
+// One entry of CTest's ENVIRONMENT_MODIFICATION, "NAME=operation:value".
 void modify(Environment& env, const std::string& entry) {
 #ifdef _WIN32
     const std::string sep = ";";
@@ -121,6 +126,28 @@ void modify(Environment& env, const std::string& entry) {
     else return;
     env.emplace_back(name, now);
 }
+
+// ctest empties the log of the last test run, even if it only lists the tests.
+class KeptLog {
+public:
+    explicit KeptLog(const fs::path& build) : log_(build / "Testing/Temporary/LastTest.log"), aside_(build / "Testing/Temporary/LastTest.log.rsneverran") {
+        std::error_code ec;
+        there_ = fs::exists(log_, ec);
+        if (there_) fs::rename(log_, aside_, ec);
+        if (ec) throw CannotCheck("cannot put " + log_.string() + " aside: " + ec.message());
+    }
+    ~KeptLog() {
+        std::error_code ec;
+        if (there_) fs::rename(aside_, log_, ec);
+        else fs::remove(log_, ec);
+    }
+    KeptLog(const KeptLog&) = delete;
+    KeptLog& operator=(const KeptLog&) = delete;
+
+private:
+    fs::path log_, aside_;
+    bool there_ = false;
+};
 
 class Recorder {
 public:
@@ -351,6 +378,7 @@ private:
         std::vector<std::string> args{ctestProgram_, "--show-only=json-v1"};
         if (!builder_->configuration().empty()) args.insert(args.end(), {"-C", builder_->configuration()});
         args.insert(args.end(), opt_.ctestArgs.begin(), opt_.ctestArgs.end());
+        const KeptLog log(dir);
         auto r = run(args, dir, std::chrono::seconds(300));
         if (!r.started) throw CannotCheck("cannot start " + ctestProgram_);
         Json j;
@@ -412,15 +440,18 @@ private:
     // Position of the binary in a CTest command, wrappers included.
     static std::optional<std::size_t> findBinary(const CTestEntry& c, const std::string& full) {
         for (std::size_t i = 0; i < c.command.size(); ++i) {
-            const std::string word = foldCase(slashes(c.command[i]));
-            if (word == full) return i;
+            if (foldCase(slashes(c.command[i])) == full) return i;
             // A target with a VERSION is built as name-1.2 and started through a link called name.
             std::error_code ec;
             if (fs::is_symlink(c.command[i], ec) && fs::equivalent(c.command[i], full, ec)) return i;
-            auto p = word.find(full);
-            if (p == std::string::npos) continue;
-            auto after = p + full.size();
-            if (after == word.size() || !(std::isalnum(static_cast<unsigned char>(word[after])) || word[after] == '_' || word[after] == '-')) return i;
+        }
+        // Inside a word only if there is no word of its own: "valgrind --log-file=/b/t.log /b/t"
+        for (std::size_t i = 0; i < c.command.size(); ++i) {
+            const std::string word = foldCase(slashes(c.command[i]));
+            for (std::size_t p = 0; (p = word.find(full, p)) != word.npos; ++p) {
+                const auto after = p + full.size();
+                if (after == word.size() || !(std::isalnum(static_cast<unsigned char>(word[after])) || word[after] == '_' || word[after] == '-')) return i;
+            }
         }
         return std::nullopt;
     }
@@ -478,6 +509,7 @@ private:
             one.catch2 = f == Framework::Catch2;
             one.doctest = f == Framework::Doctest;
             one.boost = f == Framework::BoostTest;
+            if (one.boost) one.units = b.units;
             const auto from = std::stable_partition(b.tests.begin(), b.tests.end(), [&](const Listed& t) { return t.framework != f; });
             if (from == b.tests.end()) continue;
             one.tests.assign(std::make_move_iterator(from), std::make_move_iterator(b.tests.end()));
@@ -826,21 +858,39 @@ private:
             for (auto& t : b.tests) if (!t.off) start(t);
             return;
         }
-        // A filter names a case or a suite with everything in it, also what is disabled there, and
-        // the tests these depend on. "*" stays inside one level, a comma separates names in one level.
-        std::set<const Listed*> chosen;
-        std::deque<std::string> todo;
-        auto choose = [&](Listed& t) {
-            if (!chosen.insert(&t).second) return;
-            start(t);
-            todo.insert(todo.end(), t.needs.begin(), t.needs.end());
+        // A filter names a case or a suite with everything in it, also what is disabled there. "*" stays
+        // inside one level, a comma separates names in one level, and "/" alone is the whole program.
+        const auto& units = b.units;
+        std::vector<std::vector<std::size_t>> inside(units.size());
+        for (std::size_t u = 1; u < units.size(); ++u) inside[units[u].parent].push_back(u);
+        std::vector<std::size_t> todo;
+        for (const auto& f : filters)
+            for (std::size_t u = 0; u < units.size(); ++u) if (boostFilterMatches(f, units[u].name)) todo.push_back(u);
+        // Boost.Test begins with the last one. It skips a suite that something else has switched on by then,
+        // and with it all tests in there that nothing else selects.
+        std::vector<bool> on(units.size());
+        auto visit = [&](std::size_t u) {
+            on[u] = true;
+            for (const auto n : units[u].needs) if (!on[n]) todo.push_back(n);
         };
-        for (auto& t : b.tests)
-            if (std::any_of(filters.begin(), filters.end(), [&](const std::string& f) { return boostFilterMatches(f, t.name); })) choose(t);
-        for (; !todo.empty(); todo.pop_front())
-            for (auto& t : b.tests) if (t.name == todo.front() || startsWith(t.name, todo.front() + "/")) choose(t);
+        while (!todo.empty()) {
+            const std::size_t at = todo.back();
+            todo.pop_back();
+            if (on[at]) continue;
+            for (std::vector<std::size_t> below{at}; !below.empty();) {
+                const std::size_t u = below.back();
+                below.pop_back();
+                visit(u);
+                below.insert(below.end(), inside[u].rbegin(), inside[u].rend());
+            }
+            for (std::size_t p = units[at].parent; p != 0; p = units[p].parent) visit(p);
+        }
+        std::set<std::string> chosen;
+        for (std::size_t u = 0; u < units.size(); ++u) if (on[u]) chosen.insert(units[u].name);
+        for (auto& t : b.tests) if (chosen.count(t.name)) start(t);
     }
 
+    // Does the filter name this case or suite itself, not only something above it?
     static bool boostFilterMatches(const std::string& filter, const std::string& name) {
         auto split = [](const std::string& s, char by) {
             std::vector<std::string> v;
@@ -851,7 +901,7 @@ private:
             return v;
         };
         const auto want = split(filter, '/'), have = split(name, '/');
-        if (want.empty() || want.size() > have.size()) return false;
+        if (want.size() != have.size() || (want.empty() && filter.find('/') == filter.npos)) return false;
         for (std::size_t i = 0; i < want.size(); ++i) {
             const auto names = split(want[i], ',');
             // A "*" anywhere but at the start or the end is an ordinary character.
@@ -859,6 +909,7 @@ private:
                     const std::string& h = have[i];
                     const bool front = n[0] == '*', back = n.back() == '*';
                     if (n == "*") return true;
+                    if (n == "**") return false;  // that is how it is
                     n = n.substr(front, n.size() - front - back);
                     return front && back ? h.find(n) != h.npos : front ? endsWith(h, n) : back ? startsWith(h, n) : h == n;
                 })) return false;
@@ -879,6 +930,8 @@ private:
         // tu3 -> tu4[color=red,style=dotted,constraint=false];  tu3 depends on tu4
         struct Unit { Listed test; std::string parent; bool suite = false; std::vector<std::string> needs; };
         std::map<std::string, Unit> units;
+        std::vector<std::string> ids;  // in the order of the program
+        std::set<std::string> known;
         for (const auto& l : splitLines(std::string_view(r.out).substr(at))) {
             if (const auto arrow = l.find(" -> "); startsWith(l, "tu") && arrow != l.npos && l.find('[') == l.npos) {
                 const std::string from = l.substr(0, arrow), to = trim(l.substr(arrow + 4, l.rfind(';') - arrow - 4));
@@ -892,7 +945,9 @@ private:
                 continue;
             }
             if (!startsWith(l, "tu") || open == l.npos || label == l.npos) continue;
-            Listed& x = units[l.substr(0, open)].test;
+            const std::string id = l.substr(0, open);
+            if (known.insert(id).second) ids.push_back(id);
+            Listed& x = units[id].test;
             const std::string text = l.substr(label + 8, l.rfind('"') - label - 8);
             const auto bar = text.find('|');
             x.name = text.substr(0, bar);
@@ -910,22 +965,40 @@ private:
             for (auto p = units.find(u.parent); p != units.end() && !p->second.parent.empty(); p = units.find(p->second.parent)) name = p->second.test.name + "/" + name;
             return name;
         };
-        // A case that depends on something disabled is never started.
-        std::function<bool(const std::string&, int)> waits = [&](const std::string& id, int depth) {
-            const Unit& u = units[id];
-            return (!u.parent.empty() && waits(u.parent, depth)) ||
-                   (depth < 100 && std::any_of(u.needs.begin(), u.needs.end(), [&](const std::string& n) { return units[n].test.off || waits(n, depth + 1); }));
-        };
-        std::vector<std::string> ids;
-        for (const auto& [id, _] : units) ids.push_back(id);
+        // A case that depends on something disabled is never started, nor is what depends on that case.
+        std::map<std::string, std::vector<std::string>> inside, dependents;
+        std::vector<std::string> todo;
+        for (const auto& id : ids) {
+            std::size_t above = 0;
+            for (auto p = units.find(id); p != units.end() && !p->second.parent.empty(); p = units.find(p->second.parent))
+                if (++above > 1000) { b.error = "its answer to --list_content=DOT has a suite inside itself"; return; }
+            inside[units[id].parent].push_back(id);
+            for (const auto& n : units[id].needs) dependents[n].push_back(id);
+        }
+        std::set<std::string> waits;
+        for (const auto& id : ids) if (units[id].test.off) for (const auto& d : dependents[id]) if (waits.insert(d).second) todo.push_back(d);
+        while (!todo.empty()) {
+            const std::string id = todo.back();
+            todo.pop_back();
+            for (const auto* next : {&inside[id], &dependents[id]}) for (const auto& n : *next) if (waits.insert(n).second) todo.push_back(n);
+        }
         for (const auto& id : ids) {
             const Unit& u = units[id];
             if (u.suite || u.parent.empty() || u.test.line == 0) continue;
             Listed x = u.test;
             x.name = path(u);
-            x.off = x.off || waits(id, 0);
-            for (const Unit* p = &u; !p->parent.empty(); p = &units[p->parent]) for (const auto& n : p->needs) x.needs.push_back(path(units[n]));
+            x.off = x.off || waits.count(id) > 0;
             b.tests.push_back(std::move(x));
+        }
+        std::map<std::string, std::size_t> number;
+        for (std::size_t i = 0; i < ids.size(); ++i) number.emplace(ids[i], i);
+        for (const auto& id : ids) {
+            const Unit& u = units[id];
+            BoostUnit& x = b.units.emplace_back();
+            if (u.parent.empty()) continue;
+            x.name = path(u);
+            if (const auto p = number.find(u.parent); p != number.end()) x.parent = p->second;
+            for (const auto& n : u.needs) if (const auto it = number.find(n); it != number.end()) x.needs.push_back(it->second);
         }
         if (b.tests.empty()) notes_.push_back(b.path + " lists no tests at all");
     }
@@ -1018,7 +1091,12 @@ private:
             auto args = s;
             args.insert(args.end(), {"--list-tests", "--reporter", "xml"});
             auto r = start(b, like, args);
-            if (r.out.find("<MatchingTests") == r.out.npos) return false;
+            if (r.out.find("<MatchingTests") == r.out.npos) {
+                // The line above the totals. A main() of the project may ignore its arguments.
+                if (r.out.find(std::string(79, '=')) == r.out.npos) return false;
+                b.error = "it ran its tests instead of listing them";
+                return true;
+            }
             if (r.out.find("</MatchingTests>") == r.out.npos && r.out.find("<MatchingTests/>") == r.out.npos) { b.error = "it stopped in the middle of its list"; return true; }
             const auto& x = r.out;
             for (std::size_t p = 0; (p = x.find("<TestCase>", p)) != x.npos;) {
@@ -1035,7 +1113,7 @@ private:
             return true;
         };
         if (xml(spec, false)) {
-            if (spec.empty()) xml({"[.]"}, true);
+            if (spec.empty() && b.error.empty()) xml({"[.]"}, true);
             return;
         }
         if (!listCatch2v2(b, like, spec, false, out) || !spec.empty()) return;

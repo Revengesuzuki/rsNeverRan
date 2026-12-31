@@ -142,6 +142,8 @@ RunResult run(const std::vector<std::string>& argv, const fs::path& cwd, std::ch
     return r;
 }
 
+void stopTogether() {}  // the job object does it
+
 std::string systemName() {
     SYSTEM_INFO s{};
     GetNativeSystemInfo(&s);

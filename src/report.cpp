@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <map>
 #include <sstream>
 #include <tuple>
 
@@ -85,12 +86,13 @@ struct Group {  // same file, cause and reason
 };
 std::vector<Group> groups(const Report& r) {
     std::vector<Group> g;
+    std::map<std::tuple<Cause, std::string, std::string>, std::size_t> known;
     for (const auto& c : kCauses)
         for (const auto& e : r.entries) {
             if (e.cause != c.cause) continue;
-            auto it = std::find_if(g.begin(), g.end(), [&](const Group& x) { return x.cause == e.cause && x.file == e.test.file && x.why == e.why; });
-            if (it == g.end()) it = g.insert(g.end(), {e.test.file, e.why, e.cause, {}});
-            it->tests.push_back(&e);
+            const auto [it, isNew] = known.try_emplace({e.cause, e.test.file, e.why}, g.size());
+            if (isNew) g.push_back({e.test.file, e.why, e.cause, {}});
+            g[it->second].tests.push_back(&e);
         }
     return g;
 }
@@ -110,12 +112,15 @@ std::string verdict(const Report& r) {
     return basicVerdict(r) + (other ? ". Not checked: " + plural(other, "test macro") + " of other frameworks" : "");
 }
 
-std::string escapeAnnotation(std::string s) {
+std::string escapeAnnotation(const std::string& s) {
     std::string o;
-    for (char c : s) {
+    for (std::size_t i = 0; i < s.size(); ++i) {
+        const char c = s[i];
         if (c == '%') o += "%25";
         else if (c == '\n') o += "%0A";
         else if (c == '\r') o += "%0D";
+        else if (const auto u = static_cast<unsigned char>(c); u < 0x20 || u == 0x7F) o += '?';
+        else if (u == 0xC2 && i + 1 < s.size() && static_cast<unsigned char>(s[i + 1]) < 0xA0) { o += '?'; ++i; }
         else o += c;
     }
     return o;
@@ -134,6 +139,22 @@ std::string mdEscape(const std::string& s) {
     for (char c : printable(s)) {
         if (c == '\\' || c == '&' || c == '|' || c == '`' || c == '<' || c == '*' || c == '_' || c == '[') o += '\\';
         o += c;
+    }
+    return o;
+}
+
+// Other programs refuse a JSON file with a name from a source file in Latin-1.
+std::string validUtf8(const std::string& s) {
+    std::string o;
+    auto at = [&](std::size_t i) { return i < s.size() ? static_cast<unsigned char>(s[i]) : 0u; };
+    for (std::size_t i = 0; i < s.size();) {
+        const unsigned c = at(i), next = at(i + 1);
+        std::size_t n = c < 0x80 ? 1 : c >= 0xC2 && c < 0xE0 ? 2 : c >= 0xE0 && c < 0xF0 ? 3 : c >= 0xF0 && c < 0xF5 ? 4 : 0;
+        if ((c == 0xE0 && next < 0xA0) || (c == 0xED && next >= 0xA0) || (c == 0xF0 && next < 0x90) || (c == 0xF4 && next >= 0x90)) n = 0;
+        for (std::size_t k = 1; k < n; ++k) if ((at(i + k) & 0xC0) != 0x80) n = 0;
+        if (n) o.append(s, i, n);
+        else o += "\xEF\xBF\xBD";
+        i += std::max<std::size_t>(n, 1);
     }
     return o;
 }
@@ -342,17 +363,17 @@ std::string asAnnotations(const Report& r) {
 
 Json asJson(const Report& r) {
     Json j = Json::object(), jobs = Json::array(), e = Json::array(), notes = Json::array();
-    for (const auto& x : r.jobs) jobs.push(x);
-    for (const auto& x : r.notes) notes.push(x);
+    for (const auto& x : r.jobs) jobs.push(validUtf8(x));
+    for (const auto& x : r.notes) notes.push(validUtf8(x));
     for (const auto& x : r.entries) {
         Json o = Json::object();
-        o.set("file", x.test.file);
+        o.set("file", validUtf8(x.test.file));
         o.set("line", x.test.line);
-        o.set("name", x.test.name);
+        o.set("name", validUtf8(x.test.name));
         o.set("framework", frameworkName(x.test.framework));
         o.set("cause", text(x.cause).id);
         o.set("finding", isFinding(x.cause, r.strict));
-        o.set("evidence", x.why);
+        o.set("evidence", validUtf8(x.why));
         e.push(std::move(o));
     }
     j.set("jobs", std::move(jobs));

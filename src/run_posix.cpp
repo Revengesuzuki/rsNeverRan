@@ -11,6 +11,22 @@
 #include "util.h"
 
 namespace rsnr {
+namespace {
+
+volatile std::sig_atomic_t waitingFor = 0;
+
+void stopBoth(int signal) {
+    if (waitingFor > 0) kill(-static_cast<pid_t>(waitingFor), SIGKILL);
+    std::signal(signal, SIG_DFL);
+    raise(signal);
+}
+
+}  // namespace
+
+void stopTogether() {
+    for (const int s : {SIGINT, SIGTERM, SIGHUP})
+        if (std::signal(s, stopBoth) == SIG_IGN) std::signal(s, SIG_IGN);  // nohup
+}
 
 RunResult run(const std::vector<std::string>& argv, const fs::path& cwd, std::chrono::seconds timeout, const Environment& env, bool withErrors, std::size_t maxOutput) {
     RunResult r;
@@ -47,6 +63,7 @@ RunResult run(const std::vector<std::string>& argv, const fs::path& cwd, std::ch
         _exit(127);
     }
     setpgid(pid, pid);
+    waitingFor = pid;
     close(out[1]);
     close(err[1]);
     int e = 0;
@@ -77,6 +94,7 @@ RunResult run(const std::vector<std::string>& argv, const fs::path& cwd, std::ch
         if (std::chrono::steady_clock::now() >= deadline) { r.timedOut = true; kill(-pid, SIGKILL); }
         else poll(nullptr, 0, 5);
     }
+    waitingFor = 0;
     r.code = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
     return r;
 }
