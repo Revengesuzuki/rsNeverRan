@@ -109,6 +109,13 @@ The program must not start Python or import anything, so it needs a reader for t
 2. Bazel, Meson and Xcode are not planned.
 3. Write 3.0.0 on the branch `python`, and then pass its gate.
 
+The reader for the source is there: `readPython()` in `python.cpp` finds every `def` and `class` that is not inside a function, with the class around it and the base classes. `tests/random/python_names.py` compares it with `ast`. In 17,859 files with 335,911 names there was no difference. Nothing uses it yet. To do, in this order:
+
+- Read the result files of pytest, `<testcase classname= name= file= line=>` with `<skipped>` in it, and find the test of each in the source.
+- Which files does pytest collect: `python_files`, `python_classes`, `python_functions`, `testpaths` and `norecursedirs`.
+- `record --pytest results.xml` without a build directory, so a project with nothing but Python can use it. `report` merges those records like the others.
+- The causes: a file that no job collected, a test that a later one with the same name replaces, a class with `__init__`, a test that every job skips, and one that is not in any result for another reason.
+
 Main versions come one after the other, 1.0.0, 2.0.0 and 3.0.0, and each brings one large new feature that somebody who uses the program notices. Corrections, audits and documentation only raise the small numbers. Before each main version:
 
 - One complete audit of the code with the new feature finds nothing, with new seeds for `tests/random`.
