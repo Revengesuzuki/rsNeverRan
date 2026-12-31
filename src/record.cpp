@@ -5,7 +5,6 @@
 #include <cctype>
 #include <cstdlib>
 #include <deque>
-#include <functional>
 #include <iterator>
 #include <optional>
 #include <set>
@@ -88,7 +87,6 @@ std::string noBackslash(std::string s) {
     return s;
 }
 
-// One entry of CTest's ENVIRONMENT_MODIFICATION, "NAME=operation:value".
 // a/b/c.cpp: a/b and a. The root counts only for a file that is right in it.
 std::vector<std::string> directoriesOf(const std::string& file) {
     std::vector<std::string> v;
@@ -97,6 +95,7 @@ std::vector<std::string> directoriesOf(const std::string& file) {
     return v;
 }
 
+// One entry of CTest's ENVIRONMENT_MODIFICATION, "NAME=operation:value".
 void modify(Environment& env, const std::string& entry) {
 #ifdef _WIN32
     const std::string sep = ";";
@@ -121,6 +120,28 @@ void modify(Environment& env, const std::string& entry) {
     else return;
     env.emplace_back(name, now);
 }
+
+// ctest empties the log of the last test run, even if it only lists the tests.
+class KeptLog {
+public:
+    explicit KeptLog(const fs::path& build) : log_(build / "Testing/Temporary/LastTest.log"), aside_(build / "Testing/Temporary/LastTest.log.rsneverran") {
+        std::error_code ec;
+        there_ = fs::exists(log_, ec);
+        if (there_) fs::rename(log_, aside_, ec);
+        if (ec) throw CannotCheck("cannot put " + log_.string() + " aside: " + ec.message());
+    }
+    ~KeptLog() {
+        std::error_code ec;
+        if (there_) fs::rename(aside_, log_, ec);
+        else fs::remove(log_, ec);
+    }
+    KeptLog(const KeptLog&) = delete;
+    KeptLog& operator=(const KeptLog&) = delete;
+
+private:
+    fs::path log_, aside_;
+    bool there_ = false;
+};
 
 class Recorder {
 public:
@@ -351,6 +372,7 @@ private:
         std::vector<std::string> args{ctestProgram_, "--show-only=json-v1"};
         if (!builder_->configuration().empty()) args.insert(args.end(), {"-C", builder_->configuration()});
         args.insert(args.end(), opt_.ctestArgs.begin(), opt_.ctestArgs.end());
+        const KeptLog log(dir);
         auto r = run(args, dir, std::chrono::seconds(300));
         if (!r.started) throw CannotCheck("cannot start " + ctestProgram_);
         Json j;
@@ -412,15 +434,18 @@ private:
     // Position of the binary in a CTest command, wrappers included.
     static std::optional<std::size_t> findBinary(const CTestEntry& c, const std::string& full) {
         for (std::size_t i = 0; i < c.command.size(); ++i) {
-            const std::string word = foldCase(slashes(c.command[i]));
-            if (word == full) return i;
+            if (foldCase(slashes(c.command[i])) == full) return i;
             // A target with a VERSION is built as name-1.2 and started through a link called name.
             std::error_code ec;
             if (fs::is_symlink(c.command[i], ec) && fs::equivalent(c.command[i], full, ec)) return i;
-            auto p = word.find(full);
-            if (p == std::string::npos) continue;
-            auto after = p + full.size();
-            if (after == word.size() || !(std::isalnum(static_cast<unsigned char>(word[after])) || word[after] == '_' || word[after] == '-')) return i;
+        }
+        // Inside a word only if there is no word of its own: "valgrind --log-file=/b/t.log /b/t"
+        for (std::size_t i = 0; i < c.command.size(); ++i) {
+            const std::string word = foldCase(slashes(c.command[i]));
+            for (std::size_t p = 0; (p = word.find(full, p)) != word.npos; ++p) {
+                const auto after = p + full.size();
+                if (after == word.size() || !(std::isalnum(static_cast<unsigned char>(word[after])) || word[after] == '_' || word[after] == '-')) return i;
+            }
         }
         return std::nullopt;
     }
@@ -910,20 +935,31 @@ private:
             for (auto p = units.find(u.parent); p != units.end() && !p->second.parent.empty(); p = units.find(p->second.parent)) name = p->second.test.name + "/" + name;
             return name;
         };
-        // A case that depends on something disabled is never started.
-        std::function<bool(const std::string&, int)> waits = [&](const std::string& id, int depth) {
-            const Unit& u = units[id];
-            return (!u.parent.empty() && waits(u.parent, depth)) ||
-                   (depth < 100 && std::any_of(u.needs.begin(), u.needs.end(), [&](const std::string& n) { return units[n].test.off || waits(n, depth + 1); }));
-        };
         std::vector<std::string> ids;
         for (const auto& [id, _] : units) ids.push_back(id);
+        // A case that depends on something disabled is never started, nor is what depends on that case.
+        std::map<std::string, std::vector<std::string>> inside, dependents;
+        std::vector<std::string> todo;
+        for (const auto& id : ids) {
+            std::size_t above = 0;
+            for (auto p = units.find(id); p != units.end() && !p->second.parent.empty(); p = units.find(p->second.parent))
+                if (++above > 1000) { b.error = "its answer to --list_content=DOT has a suite inside itself"; return; }
+            inside[units[id].parent].push_back(id);
+            for (const auto& n : units[id].needs) dependents[n].push_back(id);
+        }
+        std::set<std::string> waits;
+        for (const auto& id : ids) if (units[id].test.off) for (const auto& d : dependents[id]) if (waits.insert(d).second) todo.push_back(d);
+        while (!todo.empty()) {
+            const std::string id = todo.back();
+            todo.pop_back();
+            for (const auto* next : {&inside[id], &dependents[id]}) for (const auto& n : *next) if (waits.insert(n).second) todo.push_back(n);
+        }
         for (const auto& id : ids) {
             const Unit& u = units[id];
             if (u.suite || u.parent.empty() || u.test.line == 0) continue;
             Listed x = u.test;
             x.name = path(u);
-            x.off = x.off || waits(id, 0);
+            x.off = x.off || waits.count(id) > 0;
             for (const Unit* p = &u; !p->parent.empty(); p = &units[p->parent]) for (const auto& n : p->needs) x.needs.push_back(path(units[n]));
             b.tests.push_back(std::move(x));
         }
@@ -1018,7 +1054,12 @@ private:
             auto args = s;
             args.insert(args.end(), {"--list-tests", "--reporter", "xml"});
             auto r = start(b, like, args);
-            if (r.out.find("<MatchingTests") == r.out.npos) return false;
+            if (r.out.find("<MatchingTests") == r.out.npos) {
+                // The line above the totals. A main() of the project may ignore its arguments.
+                if (r.out.find(std::string(79, '=')) == r.out.npos) return false;
+                b.error = "it ran its tests instead of listing them";
+                return true;
+            }
             if (r.out.find("</MatchingTests>") == r.out.npos && r.out.find("<MatchingTests/>") == r.out.npos) { b.error = "it stopped in the middle of its list"; return true; }
             const auto& x = r.out;
             for (std::size_t p = 0; (p = x.find("<TestCase>", p)) != x.npos;) {
@@ -1035,7 +1076,7 @@ private:
             return true;
         };
         if (xml(spec, false)) {
-            if (spec.empty()) xml({"[.]"}, true);
+            if (spec.empty() && b.error.empty()) xml({"[.]"}, true);
             return;
         }
         if (!listCatch2v2(b, like, spec, false, out) || !spec.empty()) return;

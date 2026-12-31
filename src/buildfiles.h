@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include <map>
+#include <memory>
 #include <set>
 #include <string>
 #include <vector>
@@ -32,10 +33,12 @@ public:
     Mention find(const std::string& sourceFile) const;
 
 private:
+    using Shared = std::shared_ptr<const std::string>;  // a line has thousands of words sometimes
     struct Token {
         std::string text;  // last path component
         std::string path;  // the token itself
-        std::string where, condition, line;
+        std::string where;
+        Shared condition, line;
         bool commented = false, cmake = false, list = false;
         std::string command;  // the CMake command it is an argument of
     };
@@ -49,9 +52,9 @@ private:
         std::string prefix, suffix, variable;
         std::string where;
     };
-    void readGlobs(const std::string& rel, const std::vector<std::string>& code, const std::vector<std::string>& conditions);
+    void readGlobs(const std::string& rel, const std::vector<std::string>& code, const std::vector<Shared>& conditions);
     void read(const std::string& rel, const std::string& text, bool cmake, bool list);
-    struct DirToken { std::string where, command, commented; };  // commented: the line, if it is in a comment
+    struct DirToken { std::string where, command; Shared commented; };  // commented: the line, if it is in a comment
     struct Loop {  // add_subdirectory(${name})
         std::string from;     // the directory it is called in, "" for the root
         std::string pattern;  // the last part of its argument, with * for variables

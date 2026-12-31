@@ -85,7 +85,7 @@ public:
             std::string all;
             for (const auto& l : splitLines(read(target + "/build.make"))) {
                 if (!startsWith(l, "\t")) continue;
-                all += slashes(l.substr(l.find_first_not_of("\t@"))) + "\n";
+                all += slashes(l.substr(std::min(l.size(), l.find_first_not_of("\t@")))) + "\n";
                 if (stays) continue;
                 v.push_back({fs::path(target).stem().string(), all});
                 all.clear();
@@ -271,7 +271,7 @@ std::vector<std::string> readDepfile(std::string_view text) {
     end();
     // The target ends in a colon. Some compilers put a space before it.
     for (std::size_t i = 0; i < words.size(); ++i)
-        if (words[i].back() == ':') return {words.begin() + static_cast<std::ptrdiff_t>(i) + 1, words.end()};
+        if (endsWith(words[i], ":")) return {words.begin() + static_cast<std::ptrdiff_t>(i) + 1, words.end()};
     return {};
 }
 

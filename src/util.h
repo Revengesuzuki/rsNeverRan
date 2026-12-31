@@ -32,6 +32,9 @@ RunResult run(const std::vector<std::string>& argv, const fs::path& cwd,
               std::chrono::seconds timeout = std::chrono::seconds(120), const Environment& env = {}, bool withErrors = false,
               std::size_t maxOutput = std::size_t{1} << 31);
 
+// Stops the program that run() is waiting for if somebody stops us.
+void stopTogether();
+
 std::string systemName();                 // "Linux x86_64"
 bool isExecutable(const fs::path& p);
 

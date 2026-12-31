@@ -276,27 +276,28 @@ BuildFiles::BuildFiles(const fs::path& root, const std::vector<std::string>& ski
 
 void BuildFiles::read(const std::string& rel, const std::string& text, bool cmake, bool list) {
     const bool hash = !endsWith(rel, ".vcxproj");
-    std::vector<std::string> conditions;
+    const auto none = std::make_shared<const std::string>();
+    std::vector<Shared> conditions;
     const std::vector<std::string> lines = splitLines(text);
     std::vector<std::string> code = cmake ? withoutComments(lines) : lines;
-    std::vector<std::string> at;  // the condition around each line
+    std::vector<Shared> at;  // the condition around each line
     int number = 0;
     CallTracker calls;
     for (const auto& line : lines) {
         const std::string& bare = code[static_cast<std::size_t>(number++)];
-        const std::string shown = trim(line.substr(0, 1000));
+        const auto shown = std::make_shared<const std::string>(trim(line.substr(0, 1000)));
         const std::size_t comment = hash && !cmake ? commentStart(line) : line.npos;
         auto isComment = [&](std::size_t i) { return i > comment || bare[i] != line[i]; };
         if (cmake) {
             std::string t = trim(bare);
             const auto word = lower(t.substr(0, t.find_first_of(" (")));
             t.resize(std::min<std::size_t>(t.size(), 500));
-            if (word == "if") conditions.push_back(t);
-            else if (word == "elseif" && !conditions.empty()) conditions.back() = t;
-            else if (word == "else" && !conditions.empty()) conditions.back() = "else of " + conditions.back();
+            if (word == "if") conditions.push_back(std::make_shared<const std::string>(t));
+            else if (word == "elseif" && !conditions.empty()) conditions.back() = std::make_shared<const std::string>(t);
+            else if (word == "else" && !conditions.empty() && !startsWith(*conditions.back(), "else of ")) conditions.back() = std::make_shared<const std::string>("else of " + *conditions.back());
             else if (word == "endif" && !conditions.empty()) conditions.pop_back();
         }
-        at.push_back(conditions.empty() ? "" : conditions.back());
+        at.push_back(conditions.empty() ? none : conditions.back());
         const auto command = cmake ? calls.commands(bare) : std::vector<std::string>{};
         for (std::size_t i = 0; i < line.size();) {
             if (!tokenChar(line[i])) { ++i; continue; }
@@ -311,10 +312,10 @@ void BuildFiles::read(const std::string& rel, const std::string& text, bool cmak
                 if (endsWith(dir, "/CMakeLists.txt")) dir.erase(dir.rfind('/'));
                 while (endsWith(dir, "/")) dir.pop_back();
                 dir.erase(0, dir.rfind('/') + 1);
-                if (!dir.empty()) dirs_[dir].push_back({rel + ":" + std::to_string(number), i < command.size() ? command[i] : "", isComment(i) ? shown : ""});
+                if (!dir.empty()) dirs_[dir].push_back({rel + ":" + std::to_string(number), i < command.size() ? command[i] : "", isComment(i) ? shown : none});
             }
             if (tok.size() >= (cmake && !isComment(i) ? 1u : 4u) && !(list && plainList(rel) && !aloneOnLine(line, i, e)))
-                tokens_.push_back({tok, path, rel + ":" + std::to_string(number), conditions.empty() ? "" : conditions.back(), isComment(i) ? shown : "", isComment(i), cmake, list, i < command.size() ? command[i] : ""});
+                tokens_.push_back({tok, path, rel + ":" + std::to_string(number), at.back(), isComment(i) ? shown : none, isComment(i), cmake, list, i < command.size() ? command[i] : ""});
             i = e;
         }
     }
@@ -333,14 +334,14 @@ void BuildFiles::read(const std::string& rel, const std::string& text, bool cmak
         } catch (const std::regex_error&) {}  // as in search()
 }
 
-void BuildFiles::readGlobs(const std::string& rel, const std::vector<std::string>& code, const std::vector<std::string>& conditions) {
+void BuildFiles::readGlobs(const std::string& rel, const std::vector<std::string>& code, const std::vector<Shared>& conditions) {
     static const std::regex start(R"(\b(file\s*\(\s*GLOB(_RECURSE)?|aux_source_directory\s*\()\s*(.*))", std::regex::icase);
     const std::string dir = rel.find('/') == rel.npos ? "" : rel.substr(0, rel.rfind('/') + 1);
     auto add = [&](std::string p, bool recursive, std::size_t n, const std::string& command) {
         // "${dir}/*" could mean any file of any directory. In a CMakeLists.txt it is most likely one of those below it.
         static const std::regex all(R"(^\$\{[^}]*\}/\*+(\.\*)?$)");
         if (command.empty() && !dir.empty() && endsWith(rel, "CMakeLists.txt") && std::regex_search(p, all) && !startsWith(p, "${CMAKE_") && !startsWith(p, "${PROJECT_")) {
-            globs_.push_back({dir + "*", true, rel + ":" + std::to_string(n + 1), conditions[n], command});
+            globs_.push_back({dir + "*", true, rel + ":" + std::to_string(n + 1), *conditions[n], command});
             return;
         }
         static const std::regex root(R"(^\$\{(CMAKE_SOURCE_DIR|PROJECT_SOURCE_DIR|[A-Za-z0-9_]+_SOURCE_DIR)\}/)"), here(R"(^(\$\{CMAKE_CURRENT_(SOURCE|LIST)_DIR\}/|\./))"), var(R"(\$\{[^}]*\})");
@@ -351,7 +352,7 @@ void BuildFiles::readGlobs(const std::string& rel, const std::vector<std::string
         p = std::regex_replace(p, var, "*");
         // Elsewhere "${dir}/*.*" is no sign of this file.
         static const std::regex sources(R"([^/]*\.(c|cc|cpp|cxx|c\+\+|C|h|hpp|cu|mm|c\*|\[[^\]]*\][a-z+]*)$)");
-        if (placed || std::regex_search(p, sources)) globs_.push_back({p, recursive, rel + ":" + std::to_string(n + 1), conditions[n], command});
+        if (placed || std::regex_search(p, sources)) globs_.push_back({p, recursive, rel + ":" + std::to_string(n + 1), *conditions[n], command});
     };
     static const std::regex project(R"(^\s*project\s*\()", std::regex::icase);
     if (std::any_of(code.begin(), code.end(), [](const std::string& l) { std::smatch m; return search(l, m, project); })) projects_.insert(cmakeSpelling(rel));
@@ -411,7 +412,7 @@ bool BuildFiles::reached(const std::string& path, std::set<std::string>& seen) c
     const std::string dir = file.substr(0, file.rfind('/')), name = dir.substr(dir.rfind('/') + 1);
     static const std::set<std::string> others{"include_directories", "link_directories", "file", "source_group", "configure_file"};
     auto counts = [&](const DirToken& t) {
-        if (!t.commented.empty()) return false;
+        if (!t.commented->empty()) return false;
         const std::string from = t.where.substr(0, t.where.rfind(':'));
         if (cmakeSpelling(from) == file || others.count(t.command) || (namesOnlyTargets(t.command) && !ownCommands_.count(t.command))) return false;
         return reached(from, seen);
@@ -432,7 +433,7 @@ std::string BuildFiles::notAdded(const std::string& file) const {
     std::string why = "no CMake file adds the directory " + dir;
     if (const auto it = dirs_.find(name); it != dirs_.end())
         for (const auto& t : it->second)
-            if (lower(t.commented).find("add_subdirectory") != std::string::npos) return why + ", and " + t.where + " has it commented out";
+            if (lower(*t.commented).find("add_subdirectory") != std::string::npos) return why + ", and " + t.where + " has it commented out";
     return why;
 }
 
@@ -463,7 +464,7 @@ Mention BuildFiles::find(const std::string& sourceFile) const {
         if (t.commented && !full && stem.find('_') == stem.npos) continue;
         if (!full && t.cmake && !t.commented && (targets_.count(stem) || (namesOnlyTargets(t.command) && !ownCommands_.count(t.command)))) continue;
         const auto kind = t.commented ? Mention::Kind::Commented : t.cmake ? Mention::Kind::Conditional : Mention::Kind::OtherBuildSystem;
-        if (kind > best.kind && !aboutAnother(t, sourceFile, full)) consider({kind, t.where, t.condition, t.line});
+        if (kind > best.kind && !aboutAnother(t, sourceFile, full)) consider({kind, t.where, *t.condition, *t.line});
     }
     if (best.kind == Mention::Kind::Conditional) return best;
     // "${name}_test.cpp" together with a list that has "db" in it means db_test.cpp.
@@ -471,14 +472,14 @@ Mention BuildFiles::find(const std::string& sourceFile) const {
     for (const auto& m : made_) {
         if (base.size() <= m.prefix.size() + m.suffix.size() || !startsWith(base, m.prefix) || !endsWith(base, m.suffix)) continue;
         const std::string name = base.substr(m.prefix.size(), base.size() - m.prefix.size() - m.suffix.size());
-        if (aboutAnother({base, base, m.where, "", "", false, true, false, ""}, sourceFile, true)) continue;
+        if (aboutAnother({base, base, m.where, nullptr, nullptr, false, true, false, ""}, sourceFile, true)) continue;
         // The part may be put together itself: set(SUFFIX _${LEVEL}_${MODE})
         if (const auto p = parts_.find(m.variable); p != parts_.end() && std::any_of(p->second.begin(), p->second.end(), [&](const std::string& pattern) { return wildcardMatch(pattern, name); }))
             if (consider({Mention::Kind::Conditional, m.where, "", ""})) return best;
         const auto known = byPath_.find(name);
         if (known == byPath_.end()) continue;
         for (const std::size_t i : known->second)
-            if (const Token& t = tokens_[i]; t.cmake && !t.commented && (lists.count(t.command) || ownCommands_.count(t.command)) && consider({Mention::Kind::Conditional, t.where, t.condition, ""})) return best;
+            if (const Token& t = tokens_[i]; t.cmake && !t.commented && (lists.count(t.command) || ownCommands_.count(t.command)) && consider({Mention::Kind::Conditional, t.where, *t.condition, ""})) return best;
     }
     for (const auto& g : globs_) {
         if (cmakeRead_.count(cmakeSpelling(g.where.substr(0, g.where.rfind(':')))) && g.condition.empty()) continue;

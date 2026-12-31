@@ -48,11 +48,17 @@ private:
         i_ = to;
     }
 
+    // The length of a backslash at the end of a line and the line end, or 0.
+    std::size_t continued(std::size_t k) const {
+        if (s_[k] != '\\') return 0;
+        return at(k + 1) == '\n' ? 2 : at(k + 1) == '\r' && at(k + 2) == '\n' ? 3 : 0;
+    }
+
     // End of the comment, literal or raw string that starts at k; k itself if none does.
     std::size_t skipToken(std::size_t k) const {
         char c = at(k);
         if (c == '/' && at(k + 1) == '/') {
-            while (k < s_.size() && s_[k] != '\n') k += (s_[k] == '\\' && at(k + 1) == '\n') ? 2 : 1;
+            while (k < s_.size() && s_[k] != '\n') k += std::max<std::size_t>(1, continued(k));
             return k;
         }
         if (c == '/' && at(k + 1) == '*') {
@@ -85,8 +91,8 @@ private:
     }
     bool inNumber(std::size_t k) const {  // 1'000'000
         std::size_t b = k;
-        while (b > 0 && (identChar(s_[b - 1]) || s_[b - 1] == '\'')) --b;
-        return std::isdigit(static_cast<unsigned char>(at(b)));
+        while (b > 0 && k - b < 1000 && (identChar(s_[b - 1]) || s_[b - 1] == '\'')) --b;
+        return k - b == 1000 || std::isdigit(static_cast<unsigned char>(at(b)));
     }
     std::size_t quoted(std::size_t k, char q) const {
         for (++k; k < s_.size() && s_[k] != q; ++k) {
@@ -124,8 +130,8 @@ private:
         std::string text;
         std::size_t k = i_ + 1;
         while (k < s_.size() && s_[k] != '\n') {
-            if (s_[k] == '\\' && (at(k + 1) == '\n' || (at(k + 1) == '\r' && at(k + 2) == '\n'))) {
-                k += at(k + 1) == '\r' ? 3 : 2;
+            if (const auto n = continued(k)) {
+                k += n;
                 text += ' ';
             } else if (s_[k] == '/' && (at(k + 1) == '/' || at(k + 1) == '*')) {
                 k = skipToken(k);
@@ -141,11 +147,14 @@ private:
         auto cut = std::find_if(text.begin(), text.end(), [](char ch) { return !identChar(ch); });
         std::string word(text.begin(), cut), rest = trim(std::string_view(text).substr(word.size()));
 
+        if (rest.size() > 300 && word != "include" && word != "define") rest = rest.substr(0, 300) + "...";
         if (word == "if" || word == "ifdef" || word == "ifndef") guards_.push_back({line, "#" + word + " " + rest});
         else if (word == "elif" || word == "elifdef" || word == "elifndef") {
             if (!guards_.empty()) guards_.back() = {line, "#" + word + " " + rest};
         } else if (word == "else") {
-            if (!guards_.empty()) guards_.back() = {line, "#else of " + guards_.back().second};
+            if (guards_.empty()) return;
+            const std::string& of = guards_.back().second;
+            guards_.back() = {line, startsWith(of, "#else") ? of : "#else of " + of};
         } else if (word == "endif") {
             if (!guards_.empty()) guards_.pop_back();
         } else if (word == "include" && rest.size() > 2) {
