@@ -12,7 +12,7 @@
 
 namespace rsnr {
 
-RunResult run(const std::vector<std::string>& argv, const fs::path& cwd, std::chrono::seconds timeout, const Environment& env, bool withErrors) {
+RunResult run(const std::vector<std::string>& argv, const fs::path& cwd, std::chrono::seconds timeout, const Environment& env, bool withErrors, std::size_t maxOutput) {
     RunResult r;
     int out[2], err[2];  // err carries errno if exec fails
     if (pipe(out) != 0) return r;
@@ -65,11 +65,18 @@ RunResult run(const std::vector<std::string>& argv, const fs::path& cwd, std::ch
         ssize_t got = read(out[0], buf, sizeof buf);
         if (got <= 0) break;
         r.out.append(buf, static_cast<std::size_t>(got));
+        if (r.out.size() > maxOutput) { r.timedOut = true; break; }
     }
     close(out[0]);
     if (r.timedOut) kill(-pid, SIGKILL);
     int status = 0;
-    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+    while (true) {  // it may have closed its output and still run
+        const pid_t done = waitpid(pid, &status, r.timedOut ? 0 : WNOHANG);
+        if (done == pid || (done < 0 && errno != EINTR)) break;
+        if (done < 0) continue;
+        if (std::chrono::steady_clock::now() >= deadline) { r.timedOut = true; kill(-pid, SIGKILL); }
+        else poll(nullptr, 0, 5);
+    }
     r.code = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
     return r;
 }

@@ -75,7 +75,7 @@ public:
             else if (c == '(') { if (depth_++ == 0) command_ = word; }
             else if (c == ')') { if (depth_ > 0 && --depth_ == 0) command_.clear(); }
             if (depth_ == 0 && !std::isspace(static_cast<unsigned char>(c))) {
-                if (std::isalnum(static_cast<unsigned char>(c)) || c == '_') word += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                if (word.size() < 200 && (std::isalnum(static_cast<unsigned char>(c)) || c == '_')) word += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
                 else word.clear();
             } else if (depth_ > 0) word.clear();
             v.push_back(command_);
@@ -129,7 +129,10 @@ bool feedsOnlyTools(const std::vector<std::string>& code, const std::string& var
 
 // The words between the parentheses, from line n on.
 std::vector<std::string> arguments(std::string text, const std::vector<std::string>& code, std::size_t n) {
-    while (text.find(')') == text.npos && ++n < code.size()) text += " " + code[n];
+    for (std::size_t from = 0; text.find(')', from) == text.npos && text.size() < 1'000'000 && ++n < code.size();) {
+        from = text.size();
+        text += " " + code[n];
+    }
     text.resize(std::min(text.size(), text.find(')')));
     std::vector<std::string> words;
     std::string word;
@@ -138,6 +141,15 @@ std::vector<std::string> arguments(std::string text, const std::vector<std::stri
         else word += c;
     }
     return words;
+}
+
+// Visual C++ gives up on a line that takes too many steps. That is no line anybody wrote by hand.
+bool search(const std::string& line, std::smatch& m, const std::regex& what) {
+    try {
+        return std::regex_search(line, m, what);
+    } catch (const std::regex_error&) {
+        return false;
+    }
 }
 
 struct Added {
@@ -156,9 +168,9 @@ std::vector<Added> addedDirectories(const std::vector<std::string>& code) {
     bool inBody = false;
     for (std::size_t n = 0; n < code.size(); ++n) {
         std::smatch m;
-        if (std::regex_search(code[n], m, body)) inBody = !m[1].matched;
-        if (std::regex_search(code[n], m, each)) loopVariables.insert(m[1]);
-        if (!std::regex_search(code[n], m, add)) continue;
+        if (search(code[n], m, body)) inBody = !m[1].matched;
+        if (search(code[n], m, each)) loopVariables.insert(m[1]);
+        if (!search(code[n], m, add)) continue;
         const char first = static_cast<char>(std::tolower(static_cast<unsigned char>(m[1].str()[0])));
         auto words = arguments(m.suffix(), code, n);
         if (first != 's') words.resize(std::min<std::size_t>(words.size(), 1));
@@ -210,6 +222,11 @@ std::vector<std::string> withoutComments(std::vector<std::string> lines) {
     return lines;
 }
 
+// std::regex needs stack for every character and crashes on very long lines.
+void shorten(std::vector<std::string>& code) {
+    for (auto& line : code) line.resize(std::min<std::size_t>(line.size(), 1000));
+}
+
 // Where a comment starts in a file that is not CMake's, or npos.
 std::size_t commentStart(const std::string& line) {
     bool quoted = false;
@@ -226,7 +243,9 @@ bool tokenChar(char c) { return std::isalnum(static_cast<unsigned char>(c)) || c
 
 std::vector<std::string> directoriesAddedBy(const std::string& cmakeText) {
     std::vector<std::string> v;
-    for (const auto& a : addedDirectories(withoutComments(splitLines(cmakeText)))) if (!a.pattern.empty()) v.push_back(a.pattern);
+    auto code = withoutComments(splitLines(cmakeText));
+    shorten(code);
+    for (const auto& a : addedDirectories(code)) if (!a.pattern.empty()) v.push_back(a.pattern);
     return v;
 }
 
@@ -243,6 +262,7 @@ BuildFiles::BuildFiles(const fs::path& root, const std::vector<std::string>& ski
             if (name == ".git" || skip.count(rel) || fs::exists(it->path() / "CMakeCache.txt")) it.disable_recursion_pending();
             continue;
         }
+        if (!it->is_regular_file()) continue;
         const bool cmake = cmakeFile(name);
         const bool list = !cmake && listFile(name);
         if (list && it->file_size() > 2'000'000) continue;
@@ -257,17 +277,20 @@ BuildFiles::BuildFiles(const fs::path& root, const std::vector<std::string>& ski
 void BuildFiles::read(const std::string& rel, const std::string& text, bool cmake, bool list) {
     const bool hash = !endsWith(rel, ".vcxproj");
     std::vector<std::string> conditions;
-    const std::vector<std::string> lines = splitLines(text), code = cmake ? withoutComments(lines) : lines;
+    const std::vector<std::string> lines = splitLines(text);
+    std::vector<std::string> code = cmake ? withoutComments(lines) : lines;
     std::vector<std::string> at;  // the condition around each line
     int number = 0;
     CallTracker calls;
     for (const auto& line : lines) {
         const std::string& bare = code[static_cast<std::size_t>(number++)];
+        const std::string shown = trim(line.substr(0, 1000));
         const std::size_t comment = hash && !cmake ? commentStart(line) : line.npos;
         auto isComment = [&](std::size_t i) { return i > comment || bare[i] != line[i]; };
         if (cmake) {
             std::string t = trim(bare);
             const auto word = lower(t.substr(0, t.find_first_of(" (")));
+            t.resize(std::min<std::size_t>(t.size(), 500));
             if (word == "if") conditions.push_back(t);
             else if (word == "elseif" && !conditions.empty()) conditions.back() = t;
             else if (word == "else" && !conditions.empty()) conditions.back() = "else of " + conditions.back();
@@ -288,23 +311,26 @@ void BuildFiles::read(const std::string& rel, const std::string& text, bool cmak
                 if (endsWith(dir, "/CMakeLists.txt")) dir.erase(dir.rfind('/'));
                 while (endsWith(dir, "/")) dir.pop_back();
                 dir.erase(0, dir.rfind('/') + 1);
-                if (!dir.empty()) dirs_[dir].push_back({rel + ":" + std::to_string(number), i < command.size() ? command[i] : "", isComment(i) ? line : ""});
+                if (!dir.empty()) dirs_[dir].push_back({rel + ":" + std::to_string(number), i < command.size() ? command[i] : "", isComment(i) ? shown : ""});
             }
             if (tok.size() >= (cmake && !isComment(i) ? 1u : 4u) && !(list && plainList(rel) && !aloneOnLine(line, i, e)))
-                tokens_.push_back({tok, path, rel + ":" + std::to_string(number), conditions.empty() ? "" : conditions.back(), isComment(i) ? trim(line) : "", isComment(i), cmake, list, i < command.size() ? command[i] : ""});
+                tokens_.push_back({tok, path, rel + ":" + std::to_string(number), conditions.empty() ? "" : conditions.back(), isComment(i) ? shown : "", isComment(i), cmake, list, i < command.size() ? command[i] : ""});
             i = e;
         }
     }
     if (!cmake) return;
     lists_.insert(cmakeSpelling(rel));
+    shorten(code);
     readGlobs(rel, code, at);
     static const std::regex made(R"(([A-Za-z0-9_.+-]*)\$\{([A-Za-z0-9_]+)\}([A-Za-z0-9_.+-]*\.(c|cc|cpp|cxx|c\+\+|C|cu|mm))(?![A-Za-z0-9_.]))");
     static const std::regex part(R"(\bset\s*\(\s*([A-Za-z0-9_]+)\s+"?([A-Za-z0-9_.+-]*\$\{[^\s")]*))", std::regex::icase), variable(R"(\$\{[^}]*\})");
     for (const auto& line : code)
-        if (std::smatch m; std::regex_search(line, m, part))
+        if (std::smatch m; search(line, m, part))
             if (std::string p = std::regex_replace(m[2].str(), variable, "*"); p.find_first_not_of('*') != p.npos) parts_[m[1]].push_back(std::move(p));
     for (std::size_t n = 0; n < code.size(); ++n)
-        for (std::sregex_iterator m(code[n].begin(), code[n].end(), made), end; m != end; ++m) made_.push_back({(*m)[1], (*m)[3], (*m)[2], rel + ":" + std::to_string(n + 1)});
+        try {
+            for (std::sregex_iterator m(code[n].begin(), code[n].end(), made), end; m != end; ++m) made_.push_back({(*m)[1], (*m)[3], (*m)[2], rel + ":" + std::to_string(n + 1)});
+        } catch (const std::regex_error&) {}  // as in search()
 }
 
 void BuildFiles::readGlobs(const std::string& rel, const std::vector<std::string>& code, const std::vector<std::string>& conditions) {
@@ -328,7 +354,7 @@ void BuildFiles::readGlobs(const std::string& rel, const std::vector<std::string
         if (placed || std::regex_search(p, sources)) globs_.push_back({p, recursive, rel + ":" + std::to_string(n + 1), conditions[n], command});
     };
     static const std::regex project(R"(^\s*project\s*\()", std::regex::icase);
-    if (std::any_of(code.begin(), code.end(), [](const std::string& l) { return std::regex_search(l, project); })) projects_.insert(cmakeSpelling(rel));
+    if (std::any_of(code.begin(), code.end(), [](const std::string& l) { std::smatch m; return search(l, m, project); })) projects_.insert(cmakeSpelling(rel));
     // add_subdirectory(${dir}) in a loop can add any directory below. An included file or a function is used from somewhere else.
     for (const auto& a : addedDirectories(code))
         if (a.pattern.find('*') != a.pattern.npos) loops_.push_back({endsWith(rel, ".cmake") || a.inBody ? "" : dir, a.pattern, rel + ":" + std::to_string(a.line)});
@@ -344,7 +370,7 @@ void BuildFiles::readGlobs(const std::string& rel, const std::vector<std::string
     }
     for (std::size_t n = 0; n < code.size(); ++n) {
         std::smatch m;
-        if (!std::regex_search(code[n], m, start)) continue;
+        if (!search(code[n], m, start)) continue;
         const bool aux = !m[1].str().empty() && std::tolower(static_cast<unsigned char>(m[1].str()[0])) == 'a';
         const auto words = arguments(m[3], code, n);
         if (!aux && !words.empty() && feedsOnlyTools(code, words[0])) continue;

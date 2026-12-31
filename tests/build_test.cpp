@@ -1079,6 +1079,34 @@ int in_lib();
     }
 }
 
+TEST_P(OneGenerator, OverwritesNothingButItsOwnFiles) {
+    cmakeLists("add_executable(t t.cpp)\ntarget_link_libraries(t GTest::gtest_main)\nadd_test(NAME t COMMAND t)\n");
+    write("t.cpp", gtest("TEST(A, One) {}\n"));
+    ASSERT_TRUE(configure() && make());
+    const std::string before = readFile(dir.path() / "src/t.cpp");
+    auto exit = [&](std::vector<std::string> a) {
+        a.insert(a.begin(), RSNR_PROGRAM);
+        return run(a, dir.path()).code;
+    };
+    EXPECT_EQ(exit({"record", "--build", "b", "-o", "src/t.cpp"}), 2);
+    dir.write("empty.json", "");
+    for (int i = 0; i < 2; ++i) EXPECT_EQ(exit({"record", "--build", "b", "-o", i ? "empty.json" : "r.json"}), 0);
+    EXPECT_EQ(exit({"record", "--build", "b", "-o", "r.json"}), 0) << "a record may be replaced";
+    const std::string record = readFile(dir.path() / "r.json");
+    EXPECT_EQ(exit({"report", "--source", "src", "--json", "src/t.cpp", "r.json"}), 2);
+    EXPECT_EQ(exit({"report", "--source", "src", "--json", "./r.json", "r.json"}), 2);
+    EXPECT_EQ(readFile(dir.path() / "src/t.cpp"), before);
+    EXPECT_EQ(readFile(dir.path() / "r.json"), record);
+    for (int i = 0; i < 2; ++i) EXPECT_EQ(exit({"report", "--source", "src", "--json", "out.json", "r.json"}), 0);
+    // Other JSON files are somebody's work as well.
+    const std::string presets = "{\n  \"version\": 3\n}\n";
+    write("CMakePresets.json", presets);
+    EXPECT_EQ(exit({"record", "--build", "b", "-o", "src/CMakePresets.json"}), 2);
+    EXPECT_EQ(exit({"report", "--source", "src", "--json", "src/CMakePresets.json", "r.json"}), 2);
+    EXPECT_EQ(readFile(dir.path() / "src/CMakePresets.json"), presets);
+    EXPECT_EQ(exit({"record", "--build", "b", "-o", "out.json"}), 2) << "a report is no record";
+}
+
 // Programs that answer like Catch2 2.9.2, which does not understand a backslash, and like doctest.
 TEST_P(OneGenerator, AFilterWithoutAnAnswerChangesNothingElse) {
     cmakeLists("include_directories(.)\nforeach(n doctest catch)\n  add_library(${n}_lib STATIC ${n}_lost.cpp)\n  add_executable(${n} ${n}.cpp)\n  target_link_libraries(${n} ${n}_lib)\n"

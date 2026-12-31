@@ -8,7 +8,7 @@ $ rsneverran record --build build --job linux -o linux.json
 recorded 3 tests, 1 of them in this build
 
 $ rsneverran report --source . linux.json
-rsNeverRan 0.6.6, 1 recorded build: linux
+rsNeverRan 0.6.7, 1 recorded build: linux
 
        3  tests in the source
        1  in at least one recorded build
@@ -93,7 +93,7 @@ jobs:
       # install Ninja and your libraries, then:
       - run: cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=${{ matrix.compiler }}
       - run: cmake --build build
-      - uses: Revengesuzuki/rsNeverRan@v0.6.6
+      - uses: Revengesuzuki/rsNeverRan@v0.6.7
         with:
           command: record
           job: ${{ matrix.compiler }}
@@ -110,7 +110,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: records
-      - uses: Revengesuzuki/rsNeverRan@v0.6.6
+      - uses: Revengesuzuki/rsNeverRan@v0.6.7
         with:
           command: report
           records: records/*/rsneverran.json
@@ -176,6 +176,11 @@ A line that no longer matches anything is mentioned in the report.
 - Directories with names like `third_party` or `external`, Git submodules and directories that Git ignores are skipped. The report names them. `--include DIR` reads one anyway. Without a `git` program, ignored directories are read like the rest.
 - A test file that includes no test framework may rely on a precompiled header. If nothing compiles the file, rsNeverRan judges it by the precompiled header of the tests in its directory or the ones above. If those have none, its tests are counted as "Not checked".
 - A file compiled with `DOCTEST_CONFIG_DISABLE` has no test cases. They are listed like those behind `#if`.
+
+### Not tried
+
+- The Visual Studio generator was not tried on any project of somebody else.
+- The notes about an option that GoogleTest does not understand and about tests from macros or `RegisterTest()` came with 0.6.6. None of the 18 projects recorded since then has such an option. One project of somebody else has such a test, and the note about it is right.
 
 ### Finding the cause
 

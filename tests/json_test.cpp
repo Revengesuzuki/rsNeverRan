@@ -25,6 +25,10 @@ TEST(Json, DecodesEveryKindOfEscape) {
     EXPECT_EQ(Json::parse(R"("\u09aF\u9Fa0")").string(), "\xe0\xa6\xaf\xe9\xbe\xa0");
 }
 
+TEST(Json, HalfACharacterIsReplaced) {
+    for (const char* half : {R"("\ud83d")", R"("\ud83d\u0041")", R"("\ude00")", R"("\ud83d\ud83d")"}) EXPECT_EQ(Json::parse(half).string(), "\xef\xbf\xbd") << half;
+}
+
 TEST(Json, WritesWhatItCanReadBack) {
     Json j = Json::object();
     j.set("text", "tab\t \"quote\" \x01 \xc3\xa7");

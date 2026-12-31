@@ -432,7 +432,7 @@ private:
         fs::path cwd = like && !like->cwd.empty() && fs::is_directory(like->cwd) ? fs::path(like->cwd) : full.parent_path();
         Environment env = like ? like->env : Environment{};
         for (const char* name : {"GTEST_TOTAL_SHARDS", "GTEST_SHARD_INDEX"}) env.emplace_back(name, std::nullopt);  // or it lists only one part
-        return run(argv, cwd, opt_.listTimeout, env, withErrors);
+        return run(argv, cwd, opt_.listTimeout, env, withErrors, std::size_t{1} << 28);
     }
 
     void list(Binary& b) {
@@ -1460,7 +1460,12 @@ Record Record::fromJson(const Json& j, const std::string& where) {
     for (const auto& x : j["cmake"].items()) r.cmakeFiles.push_back(x.string());
     for (const auto& x : j["adds"].items()) r.addedOutside.insert(x.string());
     for (const auto& x : j["targets"].items()) r.targets.push_back(x.string());
-    for (const auto& [k, v] : j["files"].members()) r.hashes[k] = v.string();
+    for (const auto& [k, v] : j["files"].members()) {
+        // report reads these files.
+        const fs::path p(k);
+        if (k.empty() || k == "." || p.has_root_path() || std::find(p.begin(), p.end(), "..") != p.end()) throw CannotCheck(where + " names a file outside the source: " + k);
+        r.hashes[k] = v.string();
+    }
     for (const auto& x : j["tests"].items()) {
         RecordedTest t;
         t.file = x["file"].string();

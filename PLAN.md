@@ -34,11 +34,9 @@ An uninstantiated `TEST_P` gets no cause of its own, because GoogleTest already 
 
 | Until | Work |
 |---|---|
-| 28 Dec 2026 | Plan, licence, project skeleton |
-| 3 Jan 2027 | Source reader and `record` |
-| 10 Jan 2027 | `report`, GitHub Action, first working version |
-| 20 Jan 2027 | macOS and Windows trials, false alarms measured on at least 20 projects |
-| 23 Jan 2027 | Audit and bug fixes only from the 21st, last version ready |
+| 5 Jan 2027 | Work that is already begun, and the last gaps. No new feature that takes longer than two days |
+| 14 Jan 2027 | From the 6th only audits and bug fixes. 3.0.0 comes out as soon as the gate below is passed, on the 14th at the latest |
+| 17 Jan 2027 | README compared with 3.0.0 and renewed |
 
 Goal for the field test: at least 90% of the findings checked by hand are real.
 
@@ -54,11 +52,18 @@ What each version changed is in [CHANGELOG.md](CHANGELOG.md).
 
 0.6.6 is out (31 December). The whole suite passes for it: 222 tests on Linux with GCC and Clang and on macOS, 283 on Windows with Visual C++ and all four generators in one run (3 of them skipped, for file names outside ASCII with Ninja and NMake). The first run on Windows found an error that Wine had hidden: an empty `GTEST_FILTER` selects no test there either.
 
+0.6.7 brings the first half of the audit below, because two of its errors could cost somebody a file or start a foreign program. Both have a test that fails with the code of 0.6.6: `OverwritesNothingButItsOwnFiles` on Linux, and `StartsNoProgramFromTheWorkingDirectory` under Wine with a planted program. With `NoDefaultCurrentDirectoryInExePath` in the environment Windows does not look in the current directory, so the test removes that variable first. An `-o` that names a JSON file of the project, such as `CMakePresets.json`, was still accepted on the branch. It is refused now, and that has a failing test too.
+
 To run the whole suite, choose `all` and enter `.` as the name. Without the `.`, a run for `windows` leaves out the tests with Visual Studio's generator.
 
 1. Try the Visual Studio generator on other people's projects on a Windows computer. Their names must not go into Actions, and there is no such computer to use yet.
 2. Bazel, Meson and Xcode are not planned.
-3. From 21 January only audit and bug fixes.
+3. Pass the gate for 3.0.0:
+   - Two complete audits in a row find nothing. The first one began on 31 December. Done so far: `json.cpp`, `util.cpp`, `report.cpp`, `main.cpp`, `buildfiles.cpp` and `run_*.cpp` read, and broken, empty, very large and hostile records, allow files, source trees, CTest answers and test lists tried with the address and undefined behaviour sanitizers. It found errors, so it does not count as one of the two. CI run 56 failed on Windows for one of the new tests, because the regular expressions of Visual C++ give up on a line of 1,000 letters. That is corrected too. Still to read: `record.cpp`, `scan.cpp`, `build_*.cpp`, `action.yml` and the workflows.
+   - The tests of `main` pass on every system.
+   - The released version, every command of the README and the Action are tried from a clean directory and in a separate public example.
+   - No input makes it crash or damages a file.
+   - No open pull request and no draft. README, CHANGELOG and the known limits are up to date.
 
 Twelfth trial, planned on 31 December, for the rules that are new in 0.6.6. These rules were uploaded before the first project was built.
 

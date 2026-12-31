@@ -64,6 +64,19 @@ std::string cleanDir(std::string d) {
     return d;
 }
 
+// A slip like "-o src/main.cpp" must not cost anybody a file.
+// key: something that only our own output has.
+void onlyReplaceOwn(const rsnr::fs::path& p, const std::string& key) {
+    std::error_code ec;
+    if (!rsnr::fs::is_regular_file(p, ec) || rsnr::fs::file_size(p, ec) == 0) return;
+    bool own = false;
+    try {
+        const auto j = rsnr::Json::parse(rsnr::readFile(p));
+        own = j.isObject() && (key == "tool" ? rsnr::startsWith(j["tool"].string(), "rsNeverRan ") : j[key].isArray());
+    } catch (const std::runtime_error&) {}
+    if (!own) throw rsnr::CannotCheck(p.string() + " exists and this command did not write it, so it is not overwritten");
+}
+
 int record(Args a) {
     rsnr::RecordOptions o;
     rsnr::fs::path out;
@@ -86,12 +99,13 @@ int record(Args a) {
     }
     if (o.build.empty()) throw Usage("record needs --build");
     if (out.empty()) throw Usage("record needs -o");
+    onlyReplaceOwn(out, "tool");
     const auto r = rsnr::makeRecord(std::move(o));
     rsnr::writeFile(out, r.toJson().dump() + "\n");
     std::size_t runs = 0;
     for (const auto& t : r.tests) runs += t.state == rsnr::State::Runs;
     std::cout << "recorded " << r.tests.size() << " tests, " << runs << " of them in this build\n";
-    for (const auto& n : r.notes) std::cout << "note: " << n << "\n";
+    for (const auto& n : r.notes) std::cout << "note: " << rsnr::printable(n) << "\n";
     return 0;
 }
 
@@ -112,6 +126,9 @@ int report(Args a) {
     }
     if (o.source.empty()) throw Usage("report needs --source");
     if (o.records.empty()) throw Usage("report needs at least one record");
+    onlyReplaceOwn(json, "not_seen");
+    for (const auto& p : o.records)
+        if (std::error_code ec; !json.empty() && rsnr::fs::equivalent(p, json, ec)) throw Usage("--json would overwrite the record " + p.string());
     const auto r = rsnr::makeReport(o);
     std::cout << rsnr::asText(r, all);
     if (!json.empty()) rsnr::writeFile(json, rsnr::asJson(r).dump() + "\n");
@@ -136,7 +153,8 @@ int main(int argc, char** argv) {
     } catch (const Usage& e) {
         std::cerr << "rsneverran: " << e.what() << "\nTry rsneverran --help\n";
     } catch (const std::exception& e) {
-        std::cerr << "rsneverran: could not check: " << e.what() << "\n";
+        std::cerr << "rsneverran: could not check:";
+        for (const auto& l : rsnr::splitLines(e.what())) std::cerr << " " << rsnr::printable(l) << "\n";
     }
     return 2;
 }

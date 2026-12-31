@@ -63,7 +63,9 @@ Reach findReach(const BuildFiles& build, const SourceTree& tree, const std::stri
 std::vector<Allow> readAllowFile(const fs::path& p) {
     std::vector<Allow> v;
     int n = 0;
-    for (const auto& l : splitLines(readFile(p))) {
+    std::string text = readFile(p);
+    if (startsWith(text, "\xEF\xBB\xBF")) text.erase(0, 3);
+    for (const auto& l : splitLines(text)) {
         ++n;
         const std::string t = trim(l);
         if (t.empty() || t[0] == '#') continue;
@@ -129,9 +131,9 @@ std::string escapeProperty(const std::string& s) {
 }
 std::string mdEscape(const std::string& s) {
     std::string o;
-    for (char c : s) {
-        if (c == '|' || c == '`' || c == '<' || c == '*' || c == '_' || c == '[') o += '\\';
-        o += c == '\n' ? ' ' : c;
+    for (char c : printable(s)) {
+        if (c == '\\' || c == '&' || c == '|' || c == '`' || c == '<' || c == '*' || c == '_' || c == '[') o += '\\';
+        o += c;
     }
     return o;
 }
@@ -184,7 +186,7 @@ Report makeReport(const ReportOptions& options) {
     for (std::size_t i = 0; i < records.size(); ++i) {
         for (const auto& [file, hash] : records[i].hashes) {
             const auto p = root / file;
-            if (!fs::exists(p, ec) || textHash(readFile(p)) != hash) throw CannotCheck("record " + out.jobs[i] + " was made from a different version of " + file);
+            if (!fs::is_regular_file(p, ec) || textHash(readFile(p)) != hash) throw CannotCheck("record " + out.jobs[i] + " was made from a different version of " + file);
         }
         if (records[i].hashes != first.hashes) throw CannotCheck("records " + out.jobs[0] + " and " + out.jobs[i] + " do not cover the same test files");
     }
@@ -273,7 +275,7 @@ Report makeReport(const ReportOptions& options) {
 std::string asText(const Report& r, bool all) {
     std::ostringstream o;
     o << "rsNeverRan " << kVersion << ", " << plural(r.jobs.size(), "recorded build") << ":";
-    for (const auto& j : r.jobs) o << " " << j;
+    for (const auto& j : r.jobs) o << " " << printable(j);
     o << "\n\n";
     auto row = [&](std::size_t n, const std::string& w) { o << std::string(8 - std::min<std::size_t>(7, std::to_string(n).size()), ' ') << n << "  " << w << "\n"; };
     row(r.inSource, "tests in the source");
@@ -289,11 +291,11 @@ std::string asText(const Report& r, bool all) {
         if (!all && !isFinding(g.cause, r.strict) && g.cause != Cause::Unclear) { hidden += g.tests.size(); continue; }
         if (!last || *last != g.cause) o << text(g.cause).title << "\n";
         last = &g.cause;
-        o << "  " << g.file << "  " << plural(g.tests.size(), "test") << "\n    " << g.why << "\n";
+        o << "  " << printable(g.file) << "  " << plural(g.tests.size(), "test") << "\n    " << printable(g.why) << "\n";
         std::size_t shown = 0;
         for (const auto* e : g.tests) {
             if (!all && shown++ == 5) { o << "      and " << g.tests.size() - 5 << " more\n"; break; }
-            o << "      line " << e->test.line << "  " << e->test.name << "\n";
+            o << "      line " << e->test.line << "  " << printable(e->test.name) << "\n";
         }
     }
     if (!gs.empty() && hidden != r.entries.size()) o << "\n";
@@ -301,10 +303,10 @@ std::string asText(const Report& r, bool all) {
     for (const auto& [f, n] : r.outOfScope) o << "Not checked: " << plural(n, "test macro") << ", " << f << ".\n";
     if (!r.skippedDirs.empty()) {
         o << "Skipped as third-party code or ignored by Git:";
-        for (const auto& d : r.skippedDirs) o << " " << d;
+        for (const auto& d : r.skippedDirs) o << " " << printable(d);
         o << "\n";
     }
-    for (const auto& n : r.notes) o << "Note: " << n << "\n";
+    for (const auto& n : r.notes) o << "Note: " << printable(n) << "\n";
     o << (r.inSource ? verdict(r) : "No test found in the source") << ".\n";
     return o.str();
 }

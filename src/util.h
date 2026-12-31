@@ -21,7 +21,7 @@ struct CannotCheck : std::runtime_error {
 struct RunResult {
     int code = -1;          // exit code; after a signal 128 + its number
     bool started = false;
-    bool timedOut = false;
+    bool timedOut = false;  // or it wrote more than maxOutput, and was stopped
     std::string out;        // stdout, and stderr if asked for
 };
 
@@ -29,7 +29,8 @@ struct RunResult {
 using Environment = std::vector<std::pair<std::string, std::optional<std::string>>>;
 
 RunResult run(const std::vector<std::string>& argv, const fs::path& cwd,
-              std::chrono::seconds timeout = std::chrono::seconds(120), const Environment& env = {}, bool withErrors = false);
+              std::chrono::seconds timeout = std::chrono::seconds(120), const Environment& env = {}, bool withErrors = false,
+              std::size_t maxOutput = std::size_t{1} << 31);
 
 std::string systemName();                 // "Linux x86_64"
 bool isExecutable(const fs::path& p);
@@ -52,6 +53,8 @@ std::string readFile(const fs::path& p);              // throws CannotCheck
 void writeFile(const fs::path& p, const std::string& text);
 std::vector<std::string> splitLines(std::string_view text);
 std::string trim(std::string_view s);
+// One line of text from elsewhere, without control characters and commands for GitHub's log.
+std::string printable(std::string_view s);
 bool startsWith(std::string_view s, std::string_view p);
 bool endsWith(std::string_view s, std::string_view p);
 

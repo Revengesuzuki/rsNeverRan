@@ -46,6 +46,41 @@ TEST(Run, ExitCodeTimeoutAndMissingProgram) {
     EXPECT_FALSE(run({"no-such-program-rsnr"}, dir.path()).started);
 }
 
+TEST(Run, StopsAProgramThatWritesTooMuch) {
+    TempDir dir;
+    dir.write("big", std::string(5'000'000, 'x'));
+    const auto r = run(cmake({"cat", "big"}), dir.path(), std::chrono::seconds(60), {}, false, 1'000'000);
+    EXPECT_TRUE(r.timedOut);
+    EXPECT_LT(r.out.size(), 2'000'000u);
+    EXPECT_EQ(run(cmake({"cat", "big"}), dir.path()).out.size(), 5'000'000u);
+}
+
+#ifndef _WIN32
+TEST(Run, StopsAProgramThatClosesItsOutputAndStays) {
+    TempDir dir;
+    const auto before = std::chrono::steady_clock::now();
+    EXPECT_TRUE(run({"sh", "-c", "exec >&-; sleep 30"}, dir.path(), std::chrono::seconds(1)).timedOut);
+    EXPECT_LT(std::chrono::steady_clock::now() - before, std::chrono::seconds(20));
+}
+#endif
+
+// Windows looks for a program in the current directory first.
+TEST(Run, StartsNoProgramFromTheWorkingDirectory) {
+    TempDir dir;
+#ifdef _WIN32
+    const char* name = "rsnr-planted.exe";
+    _putenv("NoDefaultCurrentDirectoryInExePath=");  // or Windows does not do that
+#else
+    const char* name = "rsnr-planted";
+#endif
+    fs::copy_file(RSNR_CMAKE, dir.path() / name);
+    const fs::path before = fs::current_path();
+    fs::current_path(dir.path());
+    const auto r = run({"rsnr-planted", "-E", "true"}, dir.path());
+    fs::current_path(before);
+    EXPECT_FALSE(r.started);
+}
+
 TEST(Run, UsesTheWorkingDirectory) {
     TempDir dir;
     dir.write("here.txt", "text");

@@ -63,6 +63,19 @@ std::string trim(std::string_view s) {
     return std::string(s);
 }
 
+std::string printable(std::string_view s) {
+    std::string o;
+    for (std::size_t i = 0; i < s.size(); ++i) {
+        const auto c = static_cast<unsigned char>(s[i]);
+        if (c == '\n' || c == '\r' || c == '\t') o += ' ';
+        else if (c < 0x20 || c == 0x7F) o += '?';
+        else if (c == 0xC2 && i + 1 < s.size() && static_cast<unsigned char>(s[i + 1]) < 0xA0) { o += '?'; ++i; }
+        else if (c == '[' && endsWith(o, "##")) o += " [";
+        else o += s[i];
+    }
+    return (startsWith(trim(o), "::") ? "\\" : "") + o;
+}
+
 bool startsWith(std::string_view s, std::string_view p) { return s.substr(0, p.size()) == p; }
 bool endsWith(std::string_view s, std::string_view p) { return s.size() >= p.size() && s.substr(s.size() - p.size()) == p; }
 

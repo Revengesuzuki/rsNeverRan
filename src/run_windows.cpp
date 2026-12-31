@@ -4,6 +4,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <atomic>
 #include <map>
 #include <thread>
 
@@ -69,10 +70,19 @@ std::wstring environmentBlock(const Environment& env) {
 
 }  // namespace
 
-RunResult run(const std::vector<std::string>& argv, const fs::path& cwd, std::chrono::seconds timeout, const Environment& env, bool withErrors) {
+RunResult run(const std::vector<std::string>& argv, const fs::path& cwd, std::chrono::seconds timeout, const Environment& env, bool withErrors, std::size_t maxOutput) {
     RunResult r;
     std::wstring line;
     for (const auto& a : argv) line += (line.empty() ? L"" : L" ") + quote(wide(a));
+    // Without a directory, CreateProcess would look in the current one before PATH.
+    std::wstring program = argv.empty() ? L"" : wide(argv[0]);
+    if (program.find_first_of(L"/\\:") == program.npos) {
+        const wchar_t* path = _wgetenv(L"PATH");
+        wchar_t found[32768];
+        const DWORD n = SearchPathW(path ? path : L"", program.c_str(), L".exe", 32768, found, nullptr);
+        if (n == 0 || n >= 32768) return r;
+        program = found;
+    } else program.clear();
 
     SECURITY_ATTRIBUTES inherit{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
     Handle readEnd, writeEnd;
@@ -96,7 +106,7 @@ RunResult run(const std::vector<std::string>& argv, const fs::path& cwd, std::ch
     std::wstring block = environmentBlock(env);
     // A test binary with a missing DLL must fail, not wait for somebody to press OK.
     const UINT before = SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
-    const BOOL ok = CreateProcessW(nullptr, line.data(), nullptr, nullptr, TRUE, CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+    const BOOL ok = CreateProcessW(program.empty() ? nullptr : program.c_str(), line.data(), nullptr, nullptr, TRUE, CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
                                    block.data(), cwd.empty() ? nullptr : fs::path(cwd).make_preferred().c_str(), &si, &pi);
     SetErrorMode(before);
     writeEnd.close();
@@ -107,10 +117,15 @@ RunResult run(const std::vector<std::string>& argv, const fs::path& cwd, std::ch
     ResumeThread(thread.get());
 
     // Pipes cannot be waited for with a timeout, so another thread reads.
+    std::atomic<bool> tooMuch = false;
     std::thread reader([&] {
         char buf[65536];
         DWORD got = 0;
-        while (ReadFile(readEnd.get(), buf, sizeof buf, &got, nullptr) && got) r.out.append(buf, got);
+        while (ReadFile(readEnd.get(), buf, sizeof buf, &got, nullptr) && got) {
+            if (tooMuch) continue;
+            r.out.append(buf, got);
+            if (r.out.size() > maxOutput) { tooMuch = true; TerminateJobObject(job.get(), 1); }
+        }
     });
     const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(timeout).count();
     if (WaitForSingleObject(process.get(), static_cast<DWORD>(ms)) != WAIT_OBJECT_0) {
@@ -123,6 +138,7 @@ RunResult run(const std::vector<std::string>& argv, const fs::path& cwd, std::ch
     r.code = static_cast<int>(code);
     job.close();  // ends anything left behind that still holds the pipe
     reader.join();
+    r.timedOut |= tooMuch;
     return r;
 }
 
