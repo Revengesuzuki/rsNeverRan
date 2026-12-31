@@ -76,9 +76,19 @@ Why this one: 1.0.0 asks whether a test ran, and this asks whether it checked an
 
 `tests/random/checks.py` builds random tests with their checks in branches, loops, lambdas and handlers, with GCC 9 to 14 and Clang 15 to 18, and compares the record with what the checks write down themselves. In 282 projects with 4,945 checks no line was called lost that had been reached. The other way round it happens, with optimized code and with Clang, and the README says so.
 
-GCC 13 and later count the end of a range-based loop at its last line. So a check in a loop over nothing counts as reached if there are no braces around it. `gcov --all-blocks` was tried against that: the line is lost if its first block did not run but a later one did. That named the missing lines with GCC 9 to 13, but with GCC 14 it also named lines that had been reached. So it was taken out again, because a line too few is better than a false alarm.
+GCC 11 and later count the end of a range-based loop at its last line. So a check in a loop over nothing counts as reached if there are no braces around it. `gcov --all-blocks` was tried against that: the line is lost if its first block did not run but a later one did. That named the missing lines with GCC 9 to 13, but with GCC 14 it also named lines that had been reached. So it was taken out again, because a line too few is better than a false alarm.
 
-Still to do for 2.0.0: the gate below, with macOS, where `gcov` is the one of Xcode, and with a complete reading of the code.
+The gate for 2.0.0, 31 December. The code was read from beginning to end with the new feature. That and the trials found these errors, each with a test that failed before:
+
+- A test file that belongs to two programs could cause a false alarm. If the coverage of one program was too old or broken, and only that program had reached a check, the check was listed. Now no check in such a file is listed.
+- One test of a template with `corrupt` or a similar word in its name was enough, and no coverage was read at all, because the name was taken for a complaint of `gcov`.
+- `EXPECT_EQ(0, x)` was left out like `EXPECT_TRUE(0)`, which can only fail. The other way round, `EXPECT_FALSE("no")`, `CHECK(!true)` and `EXPECT_TRUE(0 && "no")` were not recognised.
+- A check in a process that the test makes with `fork()` could be listed although it had been reached.
+- `report` took checks from a record for a file whose hash the record does not have.
+
+New seeds from 2,500,000 on: `checks.py` built 324 projects with GCC 9 to 14 and Clang 15 to 18, with 5,431 checks, and `records.py` compares the checks of several jobs now. All programs in `tests/random` ran and found nothing else. `fuzz.cpp` got a mode for the output of `gcov`, and its record has checks. `harmless.py` works with coverage now, so it also follows `gcov` and `llvm-cov`, and puts a program with that name in their way.
+
+Six projects of other people have been tried, see the README. Each check got a marker in a copy of the project, and the markers were compared with the record. That is done by a script outside of this repository, because it changes the source of the project.
 
 The candidate for 3.0.0 is Python: tests of pytest that are in the source and in no result file of any job. It has to be tried small first, only by reading files, without starting Python. If it turns out not to work, the comparison with an earlier record is next.
 

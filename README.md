@@ -119,7 +119,7 @@ Every test is in a recorded build.
 
 A coverage report counts these lines among thousands of others. Here you get only the checks, only in tests that ran, and only those that none of your jobs reached. One job is enough to take a line off the list. With `--strict` they fail the run, and a line in the file for `--allow` accepts all of a test.
 
-This works with GCC and Clang, whose data `gcov` or `llvm-cov` reads. `record` takes the one that belongs to the compiler of the build. If it does not find it, name it with `--gcov`. `EXPECT_` and `ASSERT_`, `CHECK` and `REQUIRE` and the ones of Boost.Test count, also macros of your own with such a name. `FAIL()` and `EXPECT_TRUE(false)` do not, because they stand where nothing should come.
+This works with GCC and Clang, whose data `gcov` or `llvm-cov` reads. `record` takes the one that belongs to the compiler of the build. If it does not find it, name it with `--gcov`. `EXPECT_` and `ASSERT_`, `CHECK` and `REQUIRE` and the ones of Boost.Test count, also macros of your own with such a name. `FAIL()`, `EXPECT_TRUE(false)` and `EXPECT_FALSE("no")` do not, because they stand where nothing should come.
 
 ## One record per CI job
 
@@ -275,9 +275,10 @@ A test that does part of its work before it skips itself is listed too.
 - Only lines are counted. `if (x) EXPECT_TRUE(y);` in one line counts as reached when the `if` is, and so does a test in a single line.
 - Checks outside of a test, in a helper function or a fixture, are not looked at.
 - The compiler makes no code for some lines, such as those in a lambda that nobody calls or in a template that nothing uses. They are not listed.
-- GCC 13 and later count the end of a loop at the last line in it. If that is a check without braces around it, as in `for (int x : list) EXPECT_GT(x, 0);` on two lines, it counts as reached. With braces it does not.
+- GCC 11 and later count the end of a range-based loop at the last line in it. If that is a check without braces around it, as in `for (int x : list) EXPECT_GT(x, 0);` on two lines, it counts as reached. With braces it does not.
 - Optimized code and the data of Clang call some lines reached that were not. Build with `-O0` for the fullest list. The other way round, a line that was reached and is listed all the same, did not come up in the trials.
-- What a test does in another process, as in `EXPECT_DEATH`, is left out. A program that crashes or is killed writes no coverage.
+- What a test does in another process, as in `EXPECT_DEATH`, is left out, and so is a test that calls `fork()` itself. A helper of yours that calls it goes unnoticed: a check in the new process is listed if that ends with `_exit()`. A program that crashes or is killed writes no coverage.
+- If the coverage of one object is older than the object or cannot be read, the checks in its files are not listed, and `record` says so.
 - The data add up over all runs since the last build. Visual C++ has none that `gcov` could read.
 
 ### Finding the cause
@@ -359,6 +360,14 @@ The first run did not notice 4 cases in a project that calls `enable_testing()` 
 In 28 of the projects with precompiled headers, a running test file of every test directory was copied under a new name that no build file has. Of these 96 copies, 81 were reported, 13 made the build unfinished (exit code 2), and 2 were listed because a pattern in CMake matches them. Without their `#include` lines, 45 of the copies went unnoticed at first, because only the precompiled header made them compile. Now 43 of these are reported and 2 listed.
 
 The Git history of 24 projects has 149 commits that add a forgotten test file to CMake. In the versions before them, 402 test files are known to be missing. rsNeverRan reports 230 and lists the other 172, because a Makefile, a Bazel file or something similar names them. The rules were corrected on these commits, so this shows what was learned and not what to expect. The old versions were only read, not built.
+
+### Checks, compared with markers
+
+Six open-source projects with GoogleTest, Catch2 or doctest were built with GCC 13, `--coverage` and `-O0` on Linux, and their tests started once. They have 16,451 lines with a check in tests that ran, and 26 of these, in 2 projects, are listed. Then a copy of each project was built without coverage and with a marker in front of 16,440 of the checks. The other 11 stand in the middle of a line. The markers agree with the list on every line: the 26 were not reached, the others were. 20 of the 26 need a locale that the machine does not have.
+
+Two of the projects were built again with Clang 18, and one with `-O3`. Nothing was listed that had been reached. With `-O3`, 2 of the 26 lines were missing from the list.
+
+These projects are well tested, so the numbers do not say how often it happens elsewhere. On macOS only the tests of rsNeverRan itself were run.
 
 ## Licence
 
