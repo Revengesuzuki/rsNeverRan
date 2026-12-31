@@ -1530,6 +1530,8 @@ private:
         LineCounts lines;
         std::size_t unused = 0, old = 0;
         std::string wrong;
+        bool useless = false;           // the program that reads the data does not work at all
+        std::set<std::string> unread;  // files with data that nobody could read. They may say that a line was reached
         std::vector<std::string> gcov = opt_.gcov;
         for (const auto& [object, o] : objects_) {
             stopIfAsked();
@@ -1541,17 +1543,19 @@ private:
             const fs::path data = fs::path(at).replace_extension(".gcda");
             const auto ran = fs::last_write_time(data, ec);
             if (ec) { ++unused; continue; }
-            if (const auto built = fs::last_write_time(at, ec); ec || ran < built) { ++old; continue; }
+            const auto skip = [&] { std::copy_if(o.reads.begin(), o.reads.end(), std::inserter(unread, unread.end()), matters); };
+            if (const auto built = fs::last_write_time(at, ec); ec || ran < built) { ++old; skip(); continue; }
+            if (useless) { skip(); continue; }
             if (gcov.empty()) gcov = gcovOf(compiler_);
             if (gcov.empty()) { wrong = "there is no gcov next to " + compiler_ + ". Name one with --gcov"; break; }
             std::vector<std::string> argv = gcov;
             argv.insert(argv.end(), {"--stdout", data.string()});
             const auto said = run(argv, scratch_.path(), std::chrono::seconds(300), {}, true);
-            if (!said.started || said.timedOut) { wrong = gcov[0] + (said.started ? " took too long" : " could not be started"); break; }
+            if (!said.started || said.timedOut) { wrong = gcov[0] + (said.started ? " took too long" : " could not be started"); useless = true; skip(); continue; }
             LineCounts of;
             std::string why = readGcov(said.out, build_, of);
             if (why.empty() && said.code != 0) why = splitLines(said.out).empty() ? "exit code " + std::to_string(said.code) : splitLines(said.out).front();
-            if (!why.empty()) { wrong = gcov[0] + " says: " + brief(why) + ". It has to be of the version of the compiler. Name another one with --gcov"; continue; }
+            if (!why.empty()) { wrong = gcov[0] + " says: " + brief(why) + ". It has to be of the version of the compiler. Name another one with --gcov"; skip(); continue; }
             for (const auto& [file, counts] : of)
                 if (const auto rel = insideTree(file); tree_.files.count(rel)) for (const auto& [n, yes] : counts) covered_[rel][n] |= yes;
         }
@@ -1570,7 +1574,8 @@ private:
                 // GCC may count the end of the loop around it at the last line of a check.
                 const auto at = counts.lower_bound(c.line);
                 if (at == counts.end() || at->first > c.endLine) continue;  // no code, for example in an #if
-                (at->second ? r.checks[file].reached : r.checks[file].missed).insert(c.line);
+                if (at->second) r.checks[file].reached.insert(c.line);
+                else if (!unread.count(file)) r.checks[file].missed.insert(c.line);
             }
         }
     }
@@ -1909,6 +1914,7 @@ Record Record::fromJson(const Json& j, const std::string& where) {
         if (k.empty() || k == "." || p.has_root_path() || std::find(p.begin(), p.end(), "..") != p.end()) throw CannotCheck(where + " names a file outside the source: " + k);
         r.hashes[k] = v.string();
     }
+    for (const auto& [file, _] : r.checks) if (!r.hashes.count(file)) throw CannotCheck(where + " has checks in " + file + ", which is not among its files");
     for (const auto& x : j["tests"].items()) {
         RecordedTest t;
         t.file = x["file"].string();

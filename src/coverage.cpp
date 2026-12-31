@@ -25,7 +25,8 @@ std::string readGcov(std::string_view output, const fs::path& here, LineCounts& 
         const std::string count = trim(l.substr(0, std::min(first, l.size())));
         const std::string number = second == l.npos ? "" : trim(l.substr(first + 1, second - first - 1));
         if (number.empty() || number.size() > 9 || number.find_first_not_of("0123456789") != number.npos || count.empty() || count.find_first_not_of("0123456789*-#=$%") != count.npos) {
-            // The rest are names of functions, and what goes wrong. With data from another build all lines count as never run.
+            // The rest are names of functions with a colon at the end, and what goes wrong. With data from another build all lines count as never run.
+            if (endsWith(l, ":")) continue;
             for (const char* bad : {"stamp mismatch", "checksum mismatch", ":version '", "cannot open", ": No such file", "not a gcov", "Invalid .gc", "corrupt"})
                 if (l.find(bad) != l.npos) return trim(l);
             continue;

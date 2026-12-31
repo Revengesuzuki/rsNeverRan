@@ -48,6 +48,10 @@ public:
 
     ScannedFile go() {
         while (i_ < s_.size()) step();
+        if (!forks_.empty()) {
+            auto& c = result_.checks;
+            c.erase(std::remove_if(c.begin(), c.end(), [&](const Check& x) { return forks_.count(x.test) > 0; }), c.end());
+        }
         return std::move(result_);
     }
 
@@ -153,6 +157,7 @@ private:
             while (identChar(at(e))) ++e;
             // foo.TEST(...) and ns::TEST(...) are ordinary calls
             char before = i_ ? s_[i_ - 1] : '\0';
+            if (const auto id = s_.substr(i_, e - i_); i_ < bodyEnd_ && before != '.' && before != '>' && (id == "fork" || id == "vfork") && at(skipBlank(e)) == '(') forks_.insert(result_.tests.size() - 1);
             if (before != '.' && before != ':' && before != '>') macro(std::string(s_.substr(i_, e - i_)), e);
             else i_ = e;
             return;
@@ -200,11 +205,18 @@ private:
         }
     }
 
-    // The first argument of a check that can only fail: EXPECT_TRUE(false) stands where nothing may come.
+    // A check that can only fail, as EXPECT_TRUE(false), stands where nothing may come. text: its arguments
     static bool alwaysFails(std::string_view id, const std::string& text) {
-        const std::string first = trim(std::string_view(text).substr(0, text.find_first_of(",)")));
         const bool no = id.find("_FALSE") != id.npos;
-        return no ? first == "true" : first == "false" || first == "0" || startsWith(first, "!\"") || startsWith(first, "false &&");
+        const auto plain = {"CHECK", "REQUIRE", "TEST", "_TRUE", "_MESSAGE", "_UNARY", "_NOFAIL"};
+        if (!no && std::none_of(plain.begin(), plain.end(), [&](std::string_view end) { return endsWith(id, end); })) return false;  // EXPECT_EQ(0, x)
+        const std::string first = trim(std::string_view(text).substr(0, text.find_first_of(",)")));
+        if (!no) return first == "false" || first == "0" || first == "nullptr" || first == "!true" || startsWith(first, "!\"") || startsWith(first, "false &&") || startsWith(first, "0 &&");
+        if (!startsWith(first, "\"")) return first == "true" || first == "1" || first == "!false" || startsWith(first, "true ||");
+        std::size_t end = text.find('"') + 1;
+        while (end < text.size() && text[end] != '"') end += text[end] == '\\' ? 2 : 1;
+        end = text.find_first_not_of(" \t\r\n", std::min(end + 1, text.size()));
+        return end != text.npos && (text[end] == ',' || text[end] == ')');
     }
 
     void check(const std::string& id, std::size_t after) {
@@ -390,6 +402,7 @@ private:
     std::size_t checkEnd_ = 0;    // of the check we are in
     std::size_t processEnd_ = 0;  // of EXPECT_DEATH(...)
     int nested_ = 0;              // checks in the arguments of a check
+    std::set<std::size_t> forks_; // tests that start a process, which may leave with _exit() and without its coverage
     ScannedFile result_;
 };
 
