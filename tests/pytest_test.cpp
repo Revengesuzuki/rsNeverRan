@@ -277,3 +277,18 @@ TEST_F(Pytest, EndsWithImportsAndClassesInCircles) {
     dir.write("test_a.py", text + "class TestE(C59, D59): pass\n");
     EXPECT_EQ(states(record(ran("test_a.TestE", "test_a") + ran("test_a.TestE", "test_none"))), "test_a.py:3 C0::test_a runs\n");
 }
+
+TEST_F(Pytest, TheProgramCountsOnlyTests) {
+    dir.write("tests/test_a.py", "def test_x(): pass\ndef test_y(): pass\n");
+    dir.write("tests/tool.py", "def test_z(): pass\n");
+    writeFile(results / "r.xml", suite(ran("tests.test_a", "test_x")));
+    const auto r = run({RSNR_PROGRAM, "record", "--source", dir.path().string(), "--pytest", (results / "r.xml").string(), "-o", (results / "r.json").string()}, results);
+    EXPECT_EQ(r.code, 0);
+    EXPECT_EQ(trim(r.out), "recorded 2 tests, 1 of them in this run");
+    for (const std::vector<std::string>& wrong : std::vector<std::vector<std::string>>{{"--log", "x"}, {"--timeout", "3"}}) {
+        std::vector<std::string> a{RSNR_PROGRAM, "record", "--pytest", (results / "r.xml").string(), "-o", (results / "r.json").string()};
+        a.insert(a.end(), wrong.begin(), wrong.end());
+        EXPECT_EQ(run(a, results).code, 2);
+    }
+    EXPECT_EQ(run({RSNR_PROGRAM, "record", "--build", ".", "--rootdir", ".", "-o", (results / "r.json").string()}, results).code, 2);
+}
