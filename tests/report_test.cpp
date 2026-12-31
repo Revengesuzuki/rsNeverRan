@@ -606,6 +606,19 @@ TEST(BuildFiles, OnlyTheFirstArgumentIsTheDirectory) {
     EXPECT_EQ(directoriesAddedBy("add_subdirectory(a/b/ ${OUT}/c)\nsubdirs(d e/f\n  ${G})\n# add_subdirectory(no)\ninclude(${X}/cmakelists.txt)\ninclude(${X}/y.cmake)\nadd_subdirectory(${Y_ROOT})\nadd_subdirectory()\n"), (V{"b", "d", "f", "*", "*"}));
 }
 
+TEST(BuildFiles, KnowsNamesWithUnusualCharacters) {
+    TempDir dir;
+    dir.write("CMakeLists.txt", "if(X)\n  add_executable(t \"a b_test.cpp\" gr\xC3\xBC\xC3\x9F_test.cpp \"q(1).cpp\" c\\$d_test.cpp)\n  add_subdirectory(\"my tests\")\n  add_subdirectory(\"((\")\nendif()\n# old name_test.cpp\n");
+    dir.write("my tests/CMakeLists.txt", "add_executable(u x_test.cpp)\n");
+    dir.write("((/CMakeLists.txt", "add_executable(v y_test.cpp)\n");
+    dir.write("your tests/CMakeLists.txt", "add_executable(w z_test.cpp)\n");
+    const BuildFiles b(dir.path(), {}, {"CMakeLists.txt"});
+    for (const std::string f : {"a b_test.cpp", "gr\xC3\xBC\xC3\x9F_test.cpp", "q(1).cpp", "c$d_test.cpp", "my tests/x_test.cpp", "((/y_test.cpp"}) EXPECT_EQ(b.find(f).kind, Mention::Kind::Conditional) << f;
+    EXPECT_EQ(b.find("old name_test.cpp").kind, Mention::Kind::Commented);
+    EXPECT_EQ(b.find("c b_test.cpp").kind, Mention::Kind::Nowhere);
+    EXPECT_EQ(b.find("q(2).cpp").kind, Mention::Kind::Nowhere);
+}
+
 TEST(BuildFiles, NoticesCommentedOutFiles) {
     TempDir d;
     d.write("CMakeLists.txt", "set(T\n  # \"db/old_test.cpp\"\n  #other_test\n)\n");
