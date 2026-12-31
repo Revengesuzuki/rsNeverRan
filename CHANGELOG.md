@@ -1,5 +1,29 @@
 # Changes
 
+## 0.6.6 (31 December 2026)
+
+A new test gives `gtest_add_tests()` 22 tests written in different ways, lets CTest run everything, and compares what ran with the record. The tables of command lines have more entries too, because the code was changed on purpose again and many of the changes went unnoticed. They found tests that were called started and never run:
+
+- Two tests that begin in the same line were taken for one, by `record` and by `report`. If one of them ran, the other counted too. `gtest_add_tests()` leaves out the second one since CMake 3.30.
+- An option that GoogleTest does not know, a typing error like `--gtest_fitler=A.*`, or `--gtest_filter A.One` without the `=`, makes it show its help and run nothing, and CTest calls that a pass. The report has a note about it.
+- An empty filter, `--gtest_filter=` or an empty `GTEST_FILTER`, selects no test.
+- `GTEST_TOTAL_SHARDS` and `GTEST_SHARD_INDEX` leave out the tests of the other shards. If only one of them is set, or the index is too high, GoogleTest stops with an error before the first test.
+- A backslash in `--gtest_filter` is an ordinary character. A filter like `A.\One` does not select `A.One`.
+- `--gtest_repeat=0` and `--gtest_list_tests=1` run nothing.
+- `-f` and `--input-file` of Catch2 name a file with test specs, and only these tests run.
+
+And tests that were judged wrongly the other way round:
+
+- If a program has tests of two frameworks, a filter for one of them was applied to the tests of the other as well.
+- If the first CTest entry of a program sets `GTEST_TOTAL_SHARDS`, the tests of the other shards were not found in the program.
+- `GTEST_ALSO_RUN_DISABLED_TESTS=1` runs the tests with `DISABLED_`, and `--gtest_also_run_disabled_tests=0` does not.
+
+A `CMakeLists.txt` that no recorded build read may build every file of a directory that a function gets, as in `file(GLOB files "${folder}/*")`. Test files below it were reported as named in no build file. Now they are listed.
+
+The last line of a report said "Every test is in a recorded build" even if some of them are only in the allow file. Now it mentions that file.
+
+A test that a macro of the project or `RegisterTest()` makes is still not counted. But if CTest does not start it, and its program has ordinary tests too, the report now has a note with its name and place.
+
 ## 0.6.5 (27 December 2026)
 
 New tests give the discovery commands of CMake names with commas, semicolons, brackets, quotes and the like, let CTest run everything, and compare what ran with the record. They found tests that were called started and never run:

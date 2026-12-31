@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <sstream>
+#include <tuple>
 
 #include "buildfiles.h"
 #include "version.h"
@@ -98,7 +99,7 @@ std::string basicVerdict(const Report& r) {
     if (n) return plural(n, "test") + " not in any recorded build" + (u ? "; " + plural(u, "more test") + " could not be checked" : "");
     if (u) return "No finding, but " + plural(u, "test") + " could not be checked";
     if (!r.entries.empty()) return "No failure; " + plural(r.entries.size(), "test") + " not in any recorded build for the reasons above";
-    return "Every test is in a recorded build";
+    return std::string("Every test is in a recorded build") + (r.allowed ? " or in the allow file" : "");
 }
 
 std::string verdict(const Report& r) {
@@ -204,17 +205,20 @@ Report makeReport(const ReportOptions& options) {
     const SourceTree tree = scanTree(root, same);
     std::map<std::string, Reach> reach;
 
-    std::map<std::pair<std::string, int>, RecordedTest> best;
-    std::map<std::pair<std::string, int>, std::string> furthest;
-    for (std::size_t i = 0; i < records.size(); ++i)
+    using Key = std::tuple<std::string, int, int>;  // file, line, and which of the tests in that line
+    std::map<Key, RecordedTest> best;
+    std::map<Key, std::string> furthest;
+    for (std::size_t i = 0; i < records.size(); ++i) {
+        std::map<std::pair<std::string, int>, int> inLine;
         for (const auto& t : records[i].tests) {
-            const std::pair key{t.file, t.line};
+            const Key key{t.file, t.line, inLine[{t.file, t.line}]++};
             auto [it, isNew] = best.emplace(key, t);
             // A framework known in one build is known in all of them.
             const Framework f = it->second.framework == Framework::Unknown ? t.framework : it->second.framework;
             if (isNew || t.state < it->second.state || (it->second.framework == Framework::Unknown && f != Framework::Unknown)) { it->second = t; furthest[key] = out.jobs[i]; }
             it->second.framework = f;
         }
+    }
 
     for (auto& [key, t] : best) {
         if (!supported(t.framework)) {

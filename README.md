@@ -8,7 +8,7 @@ $ rsneverran record --build build --job linux -o linux.json
 recorded 3 tests, 1 of them in this build
 
 $ rsneverran report --source . linux.json
-rsNeverRan 0.6.5, 1 recorded build: linux
+rsNeverRan 0.6.6, 1 recorded build: linux
 
        3  tests in the source
        1  in at least one recorded build
@@ -51,7 +51,7 @@ The program is then in `rsNeverRan/build`, or in `rsNeverRan/build/Release` with
 
 Your project has to be built by CMake with Ninja, Ninja Multi-Config, one of the Makefile generators or Visual Studio. Xcode builds cannot be recorded. It has been tried on
 
-- Linux with GCC 11 to 14 and Clang 18, GoogleTest 1.14, Catch2 2.4 to 3.16, doctest 1.0 to 2.5 and Boost.Test 1.83
+- Linux with GCC 11 to 14 and Clang 18, GoogleTest 1.10 to 1.17, Catch2 2.4 to 3.16, doctest 1.0 to 2.5 and Boost.Test 1.83
 - Windows with Visual C++ on GitHub's `windows-2025` runner, GoogleTest 1.15, Catch2 3.7, doctest 2.4 and Boost.Test 1.87, with Ninja, Ninja Multi-Config, NMake and Visual Studio 2026
 - macOS 15 (Apple silicon) with Homebrew's GoogleTest, Catch2, doctest and Boost.Test
 
@@ -93,7 +93,7 @@ jobs:
       # install Ninja and your libraries, then:
       - run: cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=${{ matrix.compiler }}
       - run: cmake --build build
-      - uses: Revengesuzuki/rsNeverRan@v0.6.5
+      - uses: Revengesuzuki/rsNeverRan@v0.6.6
         with:
           command: record
           job: ${{ matrix.compiler }}
@@ -110,7 +110,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: records
-      - uses: Revengesuzuki/rsNeverRan@v0.6.5
+      - uses: Revengesuzuki/rsNeverRan@v0.6.6
         with:
           command: report
           records: records/*/rsneverran.json
@@ -138,11 +138,19 @@ A test that is only listed appears in the report, but the exit code stays 0. Exi
 
 If CI starts a binary without CTest, tell `record` with `--direct NAME`. When a custom target or a `POST_BUILD` command of the project starts it, the report names that step and the option to add. A program started through a script or a tool like Valgrind is not recognised.
 
-A passing CTest entry can run nothing. GoogleTest, doctest and Catch2 before version 3 call it a pass if a filter selects no test. `gtest_discover_tests()` and its relatives write such filters for some names:
+A passing CTest entry can run nothing. GoogleTest, doctest and Catch2 before version 3 call it a pass if a filter selects no test. GoogleTest also shows its help and calls that a pass if it does not understand an option, for example `--gtest_filter A.One` without the `=`. `gtest_discover_tests()` and its relatives write filters that select nothing for some names:
 
 - GoogleTest takes `:` and `-` in a name for parts of the filter. A typed test never runs that way if its own `GetName` calls the type `std::string` or `big-endian`.
 - doctest before 2.4.7 cannot select a test with a comma in its name. A semicolon is a problem with newer versions too, because CMake cuts the name there.
 - `catch_discover_tests()` of Catch2 before 2.9.2 registers `[` in a name as if it were a tag. Before 3.4 a semicolon or a backslash in a name leaves the test out. Before 3.8 an unpaired bracket, as in `random is in [0, 1)`, leaves out the test and all tests after it.
+
+`gtest_add_tests()` does not ask the program. It searches the source files for `TEST` and the like, and CTest gets no entry that starts these:
+
+- a test in a header or in a file that is not in its list, or one that a macro makes,
+- a test with a comment between its parentheses,
+- a `TEST_P` whose `INSTANTIATE_TEST_SUITE_P` has an empty first argument,
+- before CMake 3.30 a test whose parentheses span several lines or have a tab in them,
+- since CMake 3.30 the second test in one line, and one in the last line of a file without a line end.
 
 rsNeverRan works out which tests a filter selects, or asks the program, and reports the others. If a typed test runs for one type and not for another, it counts as started, and the report has a note with the filter that selects nothing.
 
@@ -163,7 +171,7 @@ A line that no longer matches anything is mentioned in the report.
 
 ### Reading the source
 
-- Macros are not expanded. A test created by your own macro is not seen.
+- Macros are not expanded. A test created by your own macro or with `RegisterTest()` is not counted. If CTest does not start it, and its program has ordinary tests too, the report has a note with its name.
 - Boost.Test cases that are registered by hand with `BOOST_TEST_CASE` are not seen.
 - Directories with names like `third_party` or `external`, Git submodules and directories that Git ignores are skipped. The report names them. `--include DIR` reads one anyway. Without a `git` program, ignored directories are read like the rest.
 - A test file that includes no test framework may rely on a precompiled header. If nothing compiles the file, rsNeverRan judges it by the precompiled header of the tests in its directory or the ones above. If those have none, its tests are counted as "Not checked".
@@ -208,22 +216,23 @@ It was run on open-source projects, one trial after the other, and corrected aft
 | 33 that could be built out of 100, by rules written down before the first build | 6,454 | 5,857 | 592 | 0 | 5 | 6 |
 | 16 that could be built out of 120, by the same rules | 8,298 | 6,791 | 888 | 9 | 610 | 0 |
 | 24 with doctest that could be built out of 60, by the same rules | 1,473 | 1,435 | 28 | 3 | 7 | 0 |
+| 15 that could be built out of 142, mostly chosen for how they register tests, by the same rules | 2,531 | 2,075 | 454 | 0 | 2 | 55 |
 
-All 2,147 tests in the column "Reported" were checked by hand and are real:
+All 2,149 tests in the column "Reported" were checked by hand and are real:
 
 - 1,660 are in files that no build file names, or that are commented out there.
 - 357 are in directories whose `CMakeLists.txt` no CMake file adds. 149 of them are in one project, 104 each in two others.
-- 130 are in programs that CTest does not start, or does not start for this test. At least 64 of these are left out on purpose, because they are benchmarks or belong to a filter. They should go into an `--allow` file. Two others are in a large project where `gtest_add_tests()` overlooks a test whose arguments go over two lines.
+- 132 are in programs that CTest does not start, or does not start for this test. At least 66 of these are left out on purpose, because they are benchmarks or belong to a filter. They should go into an `--allow` file. Two others are in a large project where `gtest_add_tests()` overlooks a test whose arguments go over two lines.
 
-The last three rows are the best measure of what to expect. There the released version made its first pass on projects chosen by a hash. 0.6.1 reported 37 tests in 6 of the 36 projects that were built, and 15 of them in 2 projects were false alarms. 9 of the 15 are not in the table, because that project was built without its tests. Both causes are corrected in 0.6.2. That version reported 610 tests in 2 of 18 projects, none by mistake. But 601 of them are in one project. It is a copy of another one that was probably in an earlier row, so this row adds less than its number suggests. 0.6.3 reported 7 tests in 3 of 24 projects with doctest, none by mistake. 6 of them have a semicolon in the name.
+The last four rows are the best measure of what to expect. There the released version made its first pass on projects chosen by a hash. 0.6.1 reported 37 tests in 6 of the 36 projects that were built, and 15 of them in 2 projects were false alarms. 9 of the 15 are not in the table, because that project was built without its tests. Both causes are corrected in 0.6.2. That version reported 610 tests in 2 of 18 projects, none by mistake. But 601 of them are in one project. It is a copy of another one that was probably in an earlier row, so this row adds less than its number suggests. 0.6.3 reported 7 tests in 3 of 24 projects with doctest, none by mistake. 6 of them have a semicolon in the name. In the last row, 0.6.5 and 0.6.6 reported the same 57 tests in 2 of 15 projects. 55 of them, all in one project, were false alarms: they are built only with an option that was off. 0.6.6 lists them now.
 
-Each false alarm came from a habit of one project: programs with a version number that CTest starts through a symbolic link, file names put together in a loop, a library unpacked into a directory that Git ignores (3,252 tests), a pattern like `"net/*.cpp"` passed to a project's own CMake function, Catch2 tests started by file name (`-#`), a file name with a part that is put together from several variables. All have a test now. Other projects will have habits that nobody has thought of yet.
+Each false alarm came from a habit of one project: programs with a version number that CTest starts through a symbolic link, file names put together in a loop, a library unpacked into a directory that Git ignores (3,252 tests), a pattern like `"net/*.cpp"` passed to a project's own CMake function, Catch2 tests started by file name (`-#`), a file name with a part that is put together from several variables, a function that builds every file of the directory it is given. All have a test now. Other projects will have habits that nobody has thought of yet.
 
 The rule for a `CMakeLists.txt` that is never used got a trial of its own on 612 projects, from a list that was fixed before the first of them was looked at. Most of them do not build here, but CMake can tell which files it goes through until it stops. It went through 4,022 `CMakeLists.txt` files. Version 0.6.0 would have called 7 of them unused, version 0.6.1 none. In 19 of the projects, version 0.6.1 finds 150 test files that only an unused `CMakeLists.txt` names. By hand, that is true for 140. The other 10 belong to a project that needs a CMake module of its own organisation, and a macro in there adds the directory `test`. `record` reads such modules in a finished build, but this project could not be built.
 
 The builds were made on Linux with Ninja. The three generators of the second row gave the same result for every test. So did 22 projects of the fourth and fifth row that were built again with Makefiles, 13 of them with Clang. 4 projects with 1,014 tests were built again on Windows with Visual C++, with Ninja, NMake and Ninja Multi-Config. The results were the same, and nothing was reported.
 
-Projects that did not build here say nothing and are not in the table: about 30 for the third row, about 70 for the fourth, 32 for the fifth, 29 of the 40 for the sixth, 67 of the 100 for the seventh, 104 of the 120 for the eighth and 36 of the 60 for the last. Of the 29, 21 did not configure, compile or link in 7 minutes, 5 built without their tests, and 3 were refused: Ninja never calls two of them finished, and one builds its tests only with a target of its own. Of the 67, 47 did not configure, 15 did not compile or link, 2 took more than 10 minutes, and 3 were built without their tests. Of the 104, 78 did not configure, mostly for a missing library, 20 did not compile or link, 3 took more than 8 minutes, 2 were built without their tests, and 1 was refused because its tests need a target of their own. 0.6.4 records such a build. Of the 36, 19 did not configure, 9 did not compile or link, 1 took more than 5 minutes, and 7 were built without their tests.
+Projects that did not build here say nothing and are not in the table: about 30 for the third row, about 70 for the fourth, 32 for the fifth, 29 of the 40 for the sixth, 67 of the 100 for the seventh, 104 of the 120 for the eighth 36 of the 60 for the ninth and 127 of the 142 for the last. Of the 29, 21 did not configure, compile or link in 7 minutes, 5 built without their tests, and 3 were refused: Ninja never calls two of them finished, and one builds its tests only with a target of its own. Of the 67, 47 did not configure, 15 did not compile or link, 2 took more than 10 minutes, and 3 were built without their tests. Of the 104, 78 did not configure, mostly for a missing library, 20 did not compile or link, 3 took more than 8 minutes, 2 were built without their tests, and 1 was refused because its tests need a target of their own. 0.6.4 records such a build. Of the 36, 19 did not configure, 9 did not compile or link, 1 took more than 5 minutes, and 7 were built without their tests.
 
 Another 60 projects were chosen because their test names have commas, semicolons, brackets or `::` in them, so they show what such names do and not how often it happens. 15 could be recorded, with 5,068 tests. 122 were reported in 2 of them, none by mistake: 4 are left out on purpose, and 118 come after a name with an unpaired bracket. In two projects that were built by hand, CTest reports only passes although 4 of 14 tests with doctest 2.4.5 and 6 of 81 typed tests with GoogleTest run nothing.
 

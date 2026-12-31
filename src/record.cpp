@@ -19,11 +19,13 @@ namespace rsnr {
 namespace {
 
 struct Listed {  // one test as a binary reports it
+    Framework framework = Framework::Unknown;
     std::string name;
     std::string file;
     int line = 0;
     std::string where;  // Catch2 v2: "path:line" with other words around it and no spaces
     bool off = false;
+    bool inSource = false;  // a test in the source was found for it
     bool inCTest = false;
     bool offInCTest = false;
     std::vector<std::string> needs;  // Boost.Test: cases and suites that have to pass first
@@ -146,6 +148,7 @@ public:
             r.hashes[name] = f.hash;
             for (const auto& t : f.tests) r.tests.push_back(judge(t));
         }
+        nameUnseen();
         if (ctest_.empty() && !usesTesting()) notes_.push_back("CTest lists no tests in this build, so the CTest check was skipped");
         for (const auto& n : notes_)
             if (std::find(r.notes.begin(), r.notes.end(), n) == r.notes.end()) r.notes.push_back(n);
@@ -427,7 +430,9 @@ private:
         std::vector<std::string> argv{full.string()};
         argv.insert(argv.end(), args.begin(), args.end());
         fs::path cwd = like && !like->cwd.empty() && fs::is_directory(like->cwd) ? fs::path(like->cwd) : full.parent_path();
-        return run(argv, cwd, opt_.listTimeout, like ? like->env : Environment{}, withErrors);
+        Environment env = like ? like->env : Environment{};
+        for (const char* name : {"GTEST_TOTAL_SHARDS", "GTEST_SHARD_INDEX"}) env.emplace_back(name, std::nullopt);  // or it lists only one part
+        return run(argv, cwd, opt_.listTimeout, env, withErrors);
     }
 
     void list(Binary& b) {
@@ -439,10 +444,15 @@ private:
         }
         const CTestEntry* like = starts.empty() ? nullptr : starts.front().first;
 
+        auto from = [&](Framework f) { for (auto& t : b.tests) if (t.framework == Framework::Unknown) t.framework = f; };
         if (b.gtest) listGtest(b, like);
+        from(Framework::GoogleTest);
         if (b.catch2 && b.error.empty()) listCatch(b, like, {}, b.tests);
+        from(Framework::Catch2);
         if (b.doctest && b.error.empty()) listDoctest(b, like);
+        from(Framework::Doctest);
         if (b.boost && b.error.empty()) listBoost(b, like);
+        from(Framework::BoostTest);
         if (!b.error.empty()) {
             notes_.push_back(b.path + " could not list its tests: " + b.error);
             return;
@@ -459,7 +469,22 @@ private:
             return;
         }
         if (ctest_.empty()) return;
-        credit(b, starts);
+        // Each framework reads the command line for itself.
+        const Framework all[] = {Framework::GoogleTest, Framework::Catch2, Framework::Doctest, Framework::BoostTest};
+        for (const Framework f : all) {
+            Binary one;
+            one.path = b.path;
+            one.gtest = f == Framework::GoogleTest;
+            one.catch2 = f == Framework::Catch2;
+            one.doctest = f == Framework::Doctest;
+            one.boost = f == Framework::BoostTest;
+            const auto from = std::stable_partition(b.tests.begin(), b.tests.end(), [&](const Listed& t) { return t.framework != f; });
+            if (from == b.tests.end()) continue;
+            one.tests.assign(std::make_move_iterator(from), std::make_move_iterator(b.tests.end()));
+            b.tests.erase(from, b.tests.end());
+            credit(one, starts);
+            std::move(one.tests.begin(), one.tests.end(), std::back_inserter(b.tests));
+        }
     }
 
     // The custom target, custom command or POST_BUILD step that starts this program.
@@ -479,6 +504,58 @@ private:
         return b.step.empty() ? "if CI starts " + b.path + " itself, " + how : "the build step \"" + b.step + "\" starts " + b.path + "; if CI runs that, " + how;
     }
 
+    struct GtestOptions {
+        std::optional<std::string> filter;
+        bool alsoOff = false;
+        bool startsNothing = false;  // it lists, or repeats its tests zero times
+        int shards = 1, shard = 0;
+        std::vector<std::string> unsure;  // not every version knows these, if any
+        std::vector<std::string> rest;
+    };
+    static GtestOptions gtestOptions(const CTestEntry* c, std::size_t at) {
+        GtestOptions g;
+        std::string shards, shard;
+        bool lists = false, never = false;
+        for (const auto& [k, v] : c->env) {
+            if (k == "GTEST_FILTER") g.filter = v;
+            if (k == "GTEST_ALSO_RUN_DISABLED_TESTS") g.alsoOff = v && *v != "0";
+            if (k == "GTEST_REPEAT") never = v == "0";
+            if (k == "GTEST_TOTAL_SHARDS") shards = v.value_or("");
+            if (k == "GTEST_SHARD_INDEX") shard = v.value_or("");
+        }
+        if (!shards.empty() || !shard.empty()) {
+            g.shards = std::atoi(shards.c_str());
+            g.shard = std::atoi(shard.c_str());
+            // It stops with an error if only one is set, or the index is too high.
+            if (shards.empty() || shard.empty() || g.shard < 0 || g.shard >= g.shards) g.startsNothing = true;
+        }
+        static const std::set<std::string> switches{"break_on_failure", "catch_exceptions", "print_time", "shuffle", "throw_on_failure"}, values{"color", "death_test_style", "output", "random_seed"};
+        for (std::size_t i = at + 1; i < c->command.size(); ++i) {
+            const auto& a = c->command[i];
+            const auto eq = a.find('=');
+            const std::string key = a.substr(0, eq), value = eq == a.npos ? "" : a.substr(eq + 1);
+            const bool yes = value.empty() || std::string_view("0fF").find(value[0]) == std::string_view::npos;
+            if (key == "--gtest_filter" && eq != a.npos) g.filter = value;
+            else if (key == "--gtest_also_run_disabled_tests") g.alsoOff = yes;
+            else if (key == "--gtest_list_tests") lists = yes;
+            else if (key == "--gtest_repeat" && eq != a.npos) never = value == "0";
+            else {
+                g.rest.push_back(a);
+                const std::string name = startsWith(a, "--gtest_") ? key.substr(8) : "";
+                const bool old = switches.count(name) || (values.count(name) && eq != a.npos);
+                if (a == "-h" || a == "-?" || a == "/?" || startsWith(a, "-gtest_") || startsWith(a, "/gtest_") || (startsWith(a, "--gtest_") && !old)) g.unsure.push_back(a);
+            }
+        }
+        g.startsNothing |= lists || never;
+        return g;
+    }
+    // GoogleTest takes an option it does not know, or one without its value, for a question.
+    std::string onlyShowsHelp(const Binary& b, const CTestEntry* c, const std::vector<std::string>& options) const {
+        for (const auto& o : options)
+            if (const auto r = start(b, c, {o, "--gtest_list_tests"}); r.started && !r.timedOut && r.code == 0 && r.out.find("This program contains tests written using Google Test") != r.out.npos) return o;
+        return "";
+    }
+
     void credit(Binary& b, const std::vector<std::pair<const CTestEntry*, std::size_t>>& starts) {
         std::map<std::string, std::vector<Listed*>> byName;
         for (auto& t : b.tests) byName[b.catch2 ? lower(t.name) : noBackslash(t.name)].push_back(&t);
@@ -486,34 +563,45 @@ private:
             if (disabled) t.offInCTest = true;
             else { t.inCTest = true; if (alsoOff) t.off = false; }
         };
+        std::map<std::vector<std::string>, std::string> helps;  // GoogleTest: options, and the one that makes it show its help
         std::chrono::steady_clock::duration asked{};  // time spent on asking the program what a filter means
         auto selectsNothing = [&](const CTestEntry* c, const std::string& filter) {
             if (!c->disabled) b.empty.push_back(filter);
         };
         for (const auto& [c, at] : starts) {
-            std::string filter;
-            bool alsoOff = false;
-            std::vector<std::string> rest;
-            for (const auto& [k, v] : c->env) if (k == "GTEST_FILTER") filter = v.value_or("");
-            for (std::size_t i = at + 1; i < c->command.size(); ++i) {
-                const auto& a = c->command[i];
-                if (startsWith(a, "--gtest_filter=")) filter = a.substr(15);
-                else if (startsWith(a, "--gtest_also_run_disabled_tests")) alsoOff = true;
-                else rest.push_back(a);
-            }
+            const GtestOptions g = b.gtest ? gtestOptions(c, at) : GtestOptions{};
+            const std::vector<std::string> rest = b.gtest ? g.rest : std::vector<std::string>(c->command.begin() + static_cast<std::ptrdiff_t>(at) + 1, c->command.end());
             // Asked for help or for a list, no program runs a test.
             if (std::any_of(rest.begin(), rest.end(), [&](const std::string& a) {
-                    return startsWith(a, "--list-") || startsWith(a, "--list_") || a == "--gtest_list_tests" || a == "--help" || (!b.gtest && a == "-?") || (b.catch2 && a == "-h") ||
+                    return startsWith(a, "--list-") || startsWith(a, "--list_") || a == "--help" || (!b.gtest && a == "-?") || (b.catch2 && a == "-h") ||
                            (b.boost && (startsWith(a, "--help=") || a == "--version"));
                 })) continue;
-            if (b.gtest && !filter.empty()) {
-                bool any = false;
-                if (filter.find_first_of("*?:-") == filter.npos) {
-                    if (auto it = byName.find(noBackslash(filter)); it != byName.end()) for (auto* t : it->second) { mark(*t, c->disabled, alsoOff); any = true; }
-                } else {
-                    for (auto& t : b.tests) if (gtestFilterMatches(filter, t.name)) { mark(t, c->disabled, alsoOff); any = true; }
+            if (b.gtest) {
+                if (g.startsNothing) continue;
+                if (!g.unsure.empty() && asked < opt_.listTimeout) {
+                    auto [it, isNew] = helps.try_emplace(g.unsure);
+                    if (isNew) {
+                        const auto begin = std::chrono::steady_clock::now();
+                        it->second = onlyShowsHelp(b, c, g.unsure);
+                        asked += std::chrono::steady_clock::now() - begin;
+                    }
+                    if (!it->second.empty()) {
+                        if (!c->disabled) notes_.push_back(b.path + ": CTest starts it with " + brief(it->second) + ", which its GoogleTest does not understand. It shows its help, runs no test and calls that a pass");
+                        continue;
+                    }
                 }
-                if (!any && std::none_of(rest.begin(), rest.end(), [](const std::string& a) { return startsWith(a, "--gtest_fail_if_no_test_selected"); })) selectsNothing(c, "--gtest_filter=" + filter);
+                std::vector<Listed*> chosen;
+                if (!g.filter) for (auto& t : b.tests) chosen.push_back(&t);
+                else if (!g.filter->empty() && g.filter->find_first_of("*?:-") == std::string::npos) {
+                    if (const auto it = byName.find(noBackslash(*g.filter)); it != byName.end()) std::copy_if(it->second.begin(), it->second.end(), std::back_inserter(chosen), [&](const Listed* t) { return t->name == *g.filter; });
+                } else for (auto& t : b.tests) if (gtestFilterMatches(*g.filter, t.name)) chosen.push_back(&t);
+                if (chosen.empty() && g.filter && std::none_of(rest.begin(), rest.end(), [](const std::string& a) { return startsWith(a, "--gtest_fail_if_no_test_selected"); })) selectsNothing(c, "--gtest_filter=" + *g.filter);
+                // The program deals the tests it would run to the shards, one after the other.
+                int n = 0;
+                for (auto* t : chosen) {
+                    const bool off = !g.alsoOff && disabledByName(t->name);
+                    if (off || n++ % g.shards == g.shard) mark(*t, c->disabled, g.alsoOff);
+                }
                 continue;
             }
             if (b.doctest) {
@@ -526,7 +614,7 @@ private:
             }
             const auto spec = b.catch2 ? catchSpec(rest) : std::vector<std::string>{};
             if (spec.empty()) {
-                for (auto& t : b.tests) mark(t, c->disabled, alsoOff);
+                for (auto& t : b.tests) mark(t, c->disabled, false);
                 continue;
             }
             const bool shard = std::any_of(spec.begin(), spec.end(), [](const std::string& a) { return startsWith(a, "--shard-"); });
@@ -849,7 +937,7 @@ private:
                                                       "--colour-mode", "--use-colour", "--wait-for-keypress", "--shard-count", "--shard-index", "--benchmark-samples",
                                                       "--benchmark-resamples", "--benchmark-confidence-interval", "--benchmark-warmup-time"};
         // The list has only the tests of its shard. Without a fixed order that is a matter of chance since version 3.9.
-        std::vector<std::string> spec, shard;
+        std::vector<std::string> spec, shard, fromFile;  // the last: --input-file, a file with specs
         bool sharded = false, fixed = false;
         bool namesAsTags = false;  // adds the tag [#file] to each test, which the spec may ask for
         for (std::size_t i = 0; i < args.size(); ++i) {
@@ -861,13 +949,23 @@ private:
                 shard.push_back(args[i]);
                 if (value) shard.push_back(given);
             }
+            if (key == "-f" || key == "--input-file") {
+                fromFile.push_back(args[i]);
+                if (value) fromFile.push_back(given);
+            }
             if (value) ++i;
             else if (args[i] == "-#" || args[i] == "--filenames-as-tags") namesAsTags = true;
             else if (!args[i].empty() && args[i][0] != '-') spec.push_back(args[i]);
         }
+        spec.insert(spec.begin(), fromFile.begin(), fromFile.end());
         if (namesAsTags && !spec.empty()) spec.insert(spec.begin(), "-#");
         if (sharded && fixed) spec.insert(spec.begin(), shard.begin(), shard.end());
         return spec;
+    }
+
+    static bool disabledByName(const std::string& listed) {
+        const std::string plain = plainGtestName(listed);
+        return startsWith(plain, "DISABLED_") || plain.find(".DISABLED_") != plain.npos;
     }
 
     void listGtest(Binary& b, const CTestEntry* like) {
@@ -886,8 +984,7 @@ private:
                         l.name = s["name"].string() + "." + t["name"].string();
                         l.file = t["file"].string();
                         l.line = t["line"].integer();
-                        const std::string plain = plainGtestName(l.name);
-                        l.off = startsWith(plain, "DISABLED_") || plain.find(".DISABLED_") != plain.npos;
+                        l.off = disabledByName(l.name);
                         b.tests.push_back(std::move(l));
                     }
             } catch (const std::runtime_error&) {
@@ -902,8 +999,7 @@ private:
             if (startsWith(t, "  ") && !suite.empty()) {
                 Listed x;
                 x.name = suite + trim(t);
-                const std::string plain = plainGtestName(x.name);
-                x.off = startsWith(plain, "DISABLED_") || plain.find(".DISABLED_") != plain.npos;
+                x.off = disabledByName(x.name);
                 b.tests.push_back(std::move(x));
             } else if (endsWith(trim(t), ".") && t.find(' ') == t.npos) suite = trim(t);
         }
@@ -983,6 +1079,34 @@ private:
         return true;
     }
 
+    // Macros are not expanded, so a test made by a macro of the project is not found in the source.
+    // The programs know it all the same, and where it is.
+    void nameUnseen() {
+        if (ctest_.empty()) return;
+        std::set<std::string> started;
+        std::vector<std::pair<const Binary*, std::vector<std::string>>> lost;
+        for (const auto& b : binaries_) {
+            std::vector<std::string> names;
+            for (const auto& l : b.tests) {
+                const std::string file = l.inSource || l.off || l.file.empty() ? "" : insideTree(slashes(l.file));
+                if (!tree_.files.count(file) || startsWith(l.name, "GoogleTestVerification.")) continue;
+                const std::string name = (b.gtest ? plainGtestName(l.name) : l.name) + " at " + file + ":" + std::to_string(l.line);
+                if (l.inCTest || l.offInCTest) started.insert(name);
+                else if (std::find(names.begin(), names.end(), name) == names.end()) names.push_back(name);
+            }
+            lost.emplace_back(&b, std::move(names));
+        }
+        for (auto& [b, names] : lost) {
+            names.erase(std::remove_if(names.begin(), names.end(), [&](const std::string& n) { return started.count(n) > 0; }), names.end());
+            if (names.empty()) continue;
+            std::string all;
+            const std::size_t shown = std::min<std::size_t>(names.size(), 5);
+            for (std::size_t i = 0; i < shown; ++i) all += (i ? ", " : "") + brief(names[i]);
+            if (shown < names.size()) all += " and " + std::to_string(names.size() - shown) + " more";
+            notes_.push_back(b->path + " has tests that CTest does not start and that are not counted here, probably because a macro or RegisterTest() makes them: " + all);
+        }
+    }
+
     RecordedTest judge(const SourceTest& t) {
         RecordedTest r;
         r.file = t.file;
@@ -1009,9 +1133,10 @@ private:
         }
 
         bool undecided = false;
-        for (const auto& b : binaries_) {
-            for (const auto& l : b.tests) {
+        for (auto& b : binaries_) {
+            for (auto& l : b.tests) {
                 if (!sameTest(t, l)) continue;
+                l.inSource = true;
                 if (l.off) set(State::Off, "switched off in " + b.path);
                 else if (l.inCTest) set(State::Runs, b.path);
                 else if (ctest_.empty()) {
@@ -1110,20 +1235,8 @@ private:
         return s;
     }
 
-    bool sameTest(const SourceTest& t, const Listed& l) {
+    static bool sameName(const SourceTest& t, const std::string& listed) {
         const bool g = t.framework == Framework::GoogleTest;
-        const std::string listed = g ? plainGtestName(l.name) : l.name;
-        if (!l.file.empty() && l.line > 0) {
-            const bool here = l.line >= t.line && l.line <= t.endLine;
-            if (here && samePath(t.file, l.file)) return true;
-            // Letters outside ASCII reach the list in another encoding, or as question marks.
-            if (here && samePath(asciiOnly(t.file), asciiOnly(l.file)) && asciiOnly(listed) == asciiOnly(g ? t.fullName() : t.name)) return true;
-            // doctest reports the line, and the file, that instantiates a template.
-            if (t.framework == Framework::Doctest && t.needsInstance()) return startsWith(listed, t.name + "<") || startsWith(listed, "  " + t.name + "<");
-            // Older GoogleTest reports the INSTANTIATE line for TEST_P.
-            return g && t.parametrised() && listed == t.fullName();
-        }
-        if (!g && namesakePointsAt(l, t)) return false;
         if (t.framework == Framework::Doctest) {
             // Names without a place, from versions before 2.3.6: "  Scenario: x", "x<int>"
             const std::string bare = trim(listed), name = trim(t.name);
@@ -1132,6 +1245,29 @@ private:
         if (listed == t.fullName() || (!g && listed == trim(t.name))) return true;
         if (!g && !t.pattern.empty() && wildcardMatch(t.pattern, listed)) return true;
         return !g && t.parametrised() && startsWith(listed, t.name + " - ");
+    }
+
+    // Several tests may begin in one line. The name decides then, if it is that of one of them.
+    bool isOfNeighbour(const SourceTest& t, const Listed& l, const std::string& listed) {
+        if (sameName(t, listed)) return false;
+        const auto& all = tree_.files.at(t.file).tests;
+        return std::any_of(all.begin(), all.end(), [&](const SourceTest& u) { return l.line >= u.line && l.line <= u.endLine && sameName(u, listed); });
+    }
+
+    bool sameTest(const SourceTest& t, const Listed& l) {
+        const bool g = t.framework == Framework::GoogleTest;
+        const std::string listed = g ? plainGtestName(l.name) : l.name;
+        if (!l.file.empty() && l.line > 0) {
+            const bool here = l.line >= t.line && l.line <= t.endLine;
+            if (here && samePath(t.file, l.file)) return !isOfNeighbour(t, l, listed);
+            // Letters outside ASCII reach the list in another encoding, or as question marks.
+            if (here && samePath(asciiOnly(t.file), asciiOnly(l.file)) && asciiOnly(listed) == asciiOnly(g ? t.fullName() : t.name)) return true;
+            // doctest reports the line, and the file, that instantiates a template.
+            if (t.framework == Framework::Doctest && t.needsInstance()) return startsWith(listed, t.name + "<") || startsWith(listed, "  " + t.name + "<");
+            // Older GoogleTest reports the INSTANTIATE line for TEST_P.
+            return g && t.parametrised() && listed == t.fullName();
+        }
+        return (g || !namesakePointsAt(l, t)) && sameName(t, listed);
     }
 
     bool inObject(const SourceTest& t, const std::string& object) {
@@ -1264,7 +1400,7 @@ bool gtestFilterMatches(const std::string& filter, const std::string& name) {
         }
     };
     const std::string pos = filter.substr(0, dash);
-    if (!pos.empty() && !any(pos)) return false;
+    if (pos.empty() ? dash == filter.npos : !any(pos)) return false;
     return dash == filter.npos || !any(std::string_view(filter).substr(dash + 1));
 }
 
