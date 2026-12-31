@@ -50,9 +50,7 @@ Missed tests: 193 cases made on purpose in 15 projects of the second trial, none
 
 What each version changed is in [CHANGELOG.md](CHANGELOG.md).
 
-0.6.6 is out (31 December). The whole suite passes for it: 222 tests on Linux with GCC and Clang and on macOS, 283 on Windows with Visual C++ and all four generators in one run (3 of them skipped, for file names outside ASCII with Ninja and NMake). The first run on Windows found an error that Wine had hidden: an empty `GTEST_FILTER` selects no test there either.
-
-0.6.7 brings the first half of the audit below, because two of its errors could cost somebody a file or start a foreign program. Both have a test that fails with the code of 0.6.6: `OverwritesNothingButItsOwnFiles` on Linux, and `StartsNoProgramFromTheWorkingDirectory` under Wine with a planted program. With `NoDefaultCurrentDirectoryInExePath` in the environment Windows does not look in the current directory, so the test removes that variable first. An `-o` that names a JSON file of the project, such as `CMakePresets.json`, was still accepted on the branch. It is refused now, and that has a failing test too.
+0.6.7 is on `main` (31 December), with the first half of the audit below, because two of its errors could cost somebody a file or start a foreign program. Both have a test that fails with the code of 0.6.6: `OverwritesNothingButItsOwnFiles` on Linux, and `StartsNoProgramFromTheWorkingDirectory` under Wine with a planted program. With `NoDefaultCurrentDirectoryInExePath` in the environment Windows does not look in the current directory, so the test removes that variable first. An `-o` that names a JSON file of the project, such as `CMakePresets.json`, was still accepted at first. It is refused now, and that has a failing test too. The whole suite passes: 231 tests on Linux with GCC and Clang and on macOS, 292 on Windows with Visual C++ and all four generators in one run.
 
 To run the whole suite, choose `all` and enter `.` as the name. Without the `.`, a run for `windows` leaves out the tests with Visual Studio's generator.
 
@@ -64,6 +62,17 @@ To run the whole suite, choose `all` and enter `.` as the name. Without the `.`,
    - The released version, every command of the README and the Action are tried from a clean directory and in a separate public example.
    - No input makes it crash or damages a file.
    - No open pull request and no draft. README, CHANGELOG and the known limits are up to date.
+
+Thirteenth trial, planned on 31 December, for the notes that are new in 0.6.6. These rules were uploaded before the first project was built.
+
+- Question: are the notes right about an option that GoogleTest does not understand, about a filter that selects nothing, and about a test from a macro or `RegisterTest()`? In projects of other people, that is.
+- Source: 8 code searches on GitHub, up to 100 results each: `--gtest_filter` followed by a space and a name in a `CMakeLists.txt` and in a `.cmake` file, `--gtest-` and `-gtest_filter`, the options `brief`, `fail_fast`, `recreate_environments_when_repeating`, `stream_result_to` and `install_failure_signal_handler`, `GTEST_FILTER=`, `--gtest_filter=` with `add_test`, and `testing::RegisterTest` in C++. They gave 1,157 projects, 379 of them with different names.
+- Order: the SHA-256 of `rsNeverRan-13:owner/name`, from the bottom. Of several projects with the same name only the first counts.
+- Taken: a `CMakeLists.txt` in the top directory, at most 100 MB with submodules, and outside of directories for third-party code either a CMake file that has one of these options and calls `add_test`, `gtest_add_tests` or `gtest_discover_tests`, or a call of `RegisterTest` in a project that calls one of the last two.
+- Build: Linux on x86-64, GCC 13, CMake 3.28, Ninja, `-O0`, `BUILD_TESTING=ON` and every option of the project with TEST in its name, by a user of its own. A project that does not configure is tried once more with `CMAKE_POLICY_VERSION_MINIMUM=3.5` and CMake 4. 3 minutes to configure, 8 minutes to build. Nothing else is adjusted.
+- End: 50 projects that passed the filter, or 3 hours.
+- Check: for each of the three notes the CTest entry is started with `ctest -V`, and the note is right if it runs no test. For a macro or `RegisterTest()` the named test must not be among those that CTest starts. The other way round, every CTest entry that ends with 0 and prints that it ran 0 tests must have a note. Every reported test is checked by hand as before.
+- Limits: the projects are chosen for their options, so this says nothing about how often such mistakes happen. This is the only trial for these notes. If it meets none, the README says so.
 
 Twelfth trial, planned on 31 December, for the rules that are new in 0.6.6. These rules were uploaded before the first project was built.
 
