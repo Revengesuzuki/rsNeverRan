@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Broken input for everything that reads text. See fuzz.sh. MODE is json, scan, words, dep, cmake or report.
+// Broken input for everything that reads text. See fuzz.sh. MODE is json, scan, words, dep, cmake, report or log.
 #include "../../src/record.cpp"
 #include "report.h"
 #include <cstdlib>
@@ -16,6 +16,10 @@ extern "C" int LLVMFuzzerTestOneInput(const unsigned char* d, std::size_t n) {
     }();
     if (mode == "json") {
         try { const Json j = Json::parse(s); const std::string t = j.dump(); if (Json::parse(t).dump() != t && t.find("inf") == t.npos) std::abort(); } catch (const std::runtime_error&) {}
+    } else if (mode == "log") {
+        std::string why;
+        for (const auto& [name, r] : readTestLog(s)) r.skips("A.B", why);
+        readOutput(s).skips("s/t", why);
     } else if (mode == "scan") {
         const auto f = scanText("t.cpp", s);
         const int lines = 1 + static_cast<int>(std::count(s.begin(), s.end(), '\n'));

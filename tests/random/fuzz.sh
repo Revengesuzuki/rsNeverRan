@@ -3,11 +3,12 @@
 #   bash fuzz.sh SECONDS [mode...]     needs libclang-rt
 set -eu
 here=$(cd "$(dirname "$0")" && pwd); src=$here/../../src; seconds=$1; shift
-[ $# -gt 0 ] || set -- json scan words dep cmake report
+[ $# -gt 0 ] || set -- json scan words dep cmake report log
 work=$(mktemp -d); cd "$work"
 clang++ -std=c++20 -g -O1 -I"$src" -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=undefined -o fuzz \
-  "$here/fuzz.cpp" "$src"/{build_make,build_ninja,build_vs,buildfiles,json,report,run_posix,scan,util}.cpp
-mkdir json scan words dep cmake report
+  "$here/fuzz.cpp" "$src"/{build_make,build_ninja,build_vs,buildfiles,json,report,results,run_posix,scan,util}.cpp
+mkdir json scan words dep cmake report log
+cp "$here"/../results_test.cpp log
 cp "$here"/../*.cpp scan
 cp "$here/../../action.yml" words
 cp "$here/../../CMakeLists.txt" cmake
