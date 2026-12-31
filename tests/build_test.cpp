@@ -1127,7 +1127,7 @@ TEST_P(OneGenerator, AProgramThatCannotListIsStartedOnce) {
     write("t.cpp", "#include <catch2/catch_session.hpp>\n#include <catch2/catch_test_macros.hpp>\n#include <fstream>\nTEST_CASE(\"one\") { std::ofstream(\"ran\", std::ios::app) << \"x\"; }\nint main() { return Catch::Session().run(); }\n");
     ASSERT_TRUE(configure() && make());
     ASSERT_EQ(record(), 0);
-    EXPECT_EQ(readFile(fs::path(built("t")).parent_path() / "ran"), "x");
+    EXPECT_EQ(readFile(dir.path() / "b/ran"), "x");
     EXPECT_NE(said.find("it ran its tests instead of listing them"), said.npos) << said;
     EXPECT_EQ(report(), 2);
 }
@@ -1753,13 +1753,16 @@ BOOST_AUTO_TEST_SUITE_END()
 BOOST_AUTO_TEST_CASE(waits, *ut::depends_on("off")) { RAN("waits"); }
 BOOST_AUTO_TEST_CASE(waits_too, *ut::depends_on("waits")) { RAN("waits_too"); }
 BOOST_AUTO_TEST_CASE(last, *ut::depends_on("after")) { RAN("last"); }
+BOOST_AUTO_TEST_SUITE(z)
+BOOST_AUTO_TEST_CASE(one, *ut::depends_on("s/one")) { RAN("z/one"); }
+BOOST_AUTO_TEST_SUITE_END()
 )");
     ASSERT_TRUE(configure() && make());
     for (const auto& args : std::vector<std::vector<std::string>>{
              {}, {"-t", "top"}, {"--run_test=top"}, {"--run_t=top"}, {"--ru=s"}, {"-t", "s"}, {"-t", "s/one"}, {"-t", "/top"}, {"-t", "s//one"}, {"-t", "s/"}, {"-t", "s/in"}, {"-t", "in"},
              {"-t", "s/one/x"}, {"-t", "top*"}, {"-t", "*op"}, {"-t", "*o*"}, {"-t", "t*p"}, {"-t", "*/one"}, {"-t", "s/*"}, {"-t", "top,top2"}, {"-t", "s/one,in"}, {"-t", "top,s/one"},
              {"-t", "top:s/one"}, {"-t", "top:"}, {"-t", "top", "-t", "t*p"}, {"-t", "top", "--run_test=s"}, {"-t", "off"}, {"-t", "d"}, {"-t", "s/off"}, {"-t", "waits"}, {"-t", "waits_too"},
-             {"-t", "after"}, {"-t", "after/one"}, {"-t", "last"}, {"--", "-t", "top"}, {"-t", "top", "--", "s"}, {"--log_level=error", "-t", "top"},
+             {"-t", "after"}, {"-t", "after/one"}, {"-t", "last"}, {"-t", "*"}, {"-t", "s*"}, {"-t", "s,z"}, {"-t", "z", "-t", "s"}, {"-t", "s", "-t", "z"}, {"-t", "z"}, {"-t", "/"}, {"-t", "//"}, {"-t", "*/*"}, {"-t", "*,"}, {"-t", "**"}, {"-t", "**/*"}, {"--", "-t", "top"}, {"-t", "top", "--", "s"}, {"--log_level=error", "-t", "top"},
              {"--list_content"}, {"--list_content=DOT", "-t", "top"}, {"--list_labels"}, {"--help"}, {"--help=run_test"}, {"--version"}, {"-?"}, {"--build_info"}})
         compare(args);
     const Environment env{{"BOOST_TEST_RUN_FILTERS", "top"}};
