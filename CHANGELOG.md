@@ -1,13 +1,13 @@
 # Changes
 
-## Unreleased
+## 0.6.7 (31 December 2026)
 
 Broken, very large and hostile input was tried: records, allow files, source trees, answers of CTest and lists of test programs. These errors were found:
 
 - `report` crashed or ran out of memory if a CMake file had a line of about a million characters.
 - A record could name a file outside the source, and `report` read it. With `/dev/zero` it used all memory. Such a record is refused now.
 - Text from a record, such as the name of a test, could contain control characters or a line that GitHub Actions takes for a command. Control characters are replaced now, and such a line is changed so that it is only text.
-- `-o` and `--json` replaced any file, also a source file named by mistake. Now only an empty file or a JSON file is replaced, and never a record that the same command reads.
+- `-o` and `--json` replaced any file, also a source file named by mistake. Now `-o` replaces only an empty file or a record, `--json` only an empty file or an earlier result of its own.
 - `record` waited forever for a test program that closed its output and went on. One that never stopped writing used all memory. Both are stopped now.
 - On Windows, `git` was looked for in the current directory first. A project could have had its own `git.exe` started that way.
 - An allow file from an editor that puts a byte order mark at the start lost its first line.

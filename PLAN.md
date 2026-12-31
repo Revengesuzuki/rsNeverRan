@@ -52,6 +52,8 @@ What each version changed is in [CHANGELOG.md](CHANGELOG.md).
 
 0.6.6 is out (31 December). The whole suite passes for it: 222 tests on Linux with GCC and Clang and on macOS, 283 on Windows with Visual C++ and all four generators in one run (3 of them skipped, for file names outside ASCII with Ninja and NMake). The first run on Windows found an error that Wine had hidden: an empty `GTEST_FILTER` selects no test there either.
 
+0.6.7 brings the first half of the audit below, because two of its errors could cost somebody a file or start a foreign program. Both have a test that fails with the code of 0.6.6: `OverwritesNothingButItsOwnFiles` on Linux, and `StartsNoProgramFromTheWorkingDirectory` under Wine with a planted program. With `NoDefaultCurrentDirectoryInExePath` in the environment Windows does not look in the current directory, so the test removes that variable first. An `-o` that names a JSON file of the project, such as `CMakePresets.json`, was still accepted on the branch. It is refused now, and that has a failing test too.
+
 To run the whole suite, choose `all` and enter `.` as the name. Without the `.`, a run for `windows` leaves out the tests with Visual Studio's generator.
 
 1. Try the Visual Studio generator on other people's projects on a Windows computer. Their names must not go into Actions, and there is no such computer to use yet.
