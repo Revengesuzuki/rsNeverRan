@@ -6,7 +6,7 @@ A new test gives `gtest_add_tests()` 22 tests written in different ways, lets CT
 
 - Two tests that begin in the same line were taken for one, by `record` and by `report`. If one of them ran, the other counted too. `gtest_add_tests()` leaves out the second one since CMake 3.30.
 - An option that GoogleTest does not know, a typing error like `--gtest_fitler=A.*`, or `--gtest_filter A.One` without the `=`, makes it show its help and run nothing, and CTest calls that a pass. The report has a note about it.
-- An empty filter, `--gtest_filter=`, selects no test. Neither does an empty `GTEST_FILTER`, except on Windows, where an empty variable does not exist.
+- An empty filter, `--gtest_filter=` or an empty `GTEST_FILTER`, selects no test.
 - `GTEST_TOTAL_SHARDS` and `GTEST_SHARD_INDEX` leave out the tests of the other shards. If only one of them is set, or the index is too high, GoogleTest stops with an error before the first test.
 - A backslash in `--gtest_filter` is an ordinary character. A filter like `A.\One` does not select `A.One`.
 - `--gtest_repeat=0` and `--gtest_list_tests=1` run nothing.

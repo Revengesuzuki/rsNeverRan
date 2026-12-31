@@ -52,11 +52,11 @@ Missed tests: 193 cases made on purpose in 15 projects of the second trial, none
 
 0.6.5 is out (27 December). What each version changed is in [CHANGELOG.md](CHANGELOG.md).
 
-0.6.6 is ready on the branch `add-tests` and not released. All 222 tests pass on Linux with GCC and Clang. On macOS and Windows it was not tested, because GitHub Actions was not available when it was finished. For Windows only two things were checked: the sources compile with MinGW, and CTest 4.0 under Wine starts all tests if `GTEST_FILTER` is set to nothing.
+0.6.6 is ready on the branch `add-tests` and not released. The first CI run, on 31 December, passed on Linux with GCC and Clang and on macOS. On Windows 4 of 283 tests failed. Two of them compared a line without its `\r`. The other two were right: 0.6.6 treated an empty `GTEST_FILTER` on Windows like none at all, because CTest under Wine does so. On a real Windows it selects no test. Both are corrected and wait for the next run.
 
-The whole suite passes for 0.6.5: 213 tests on Linux with GCC and Clang and on macOS, 266 on Windows with Visual C++ and all four generators in one run of about 15 minutes (3 of them skipped, for file names outside ASCII with Ninja and NMake). To repeat that run, choose `windows` and enter `.` as the name.
+To run the whole suite, choose `all` and enter `.` as the name. Without the `.`, a run for `windows` leaves out the tests with Visual Studio's generator.
 
-1. Run CI for `add-tests` on all three systems (`all`, with `.` as the name). If it passes, correct the two paragraphs above, merge and release 0.6.6.
+1. Run CI for `add-tests` again on all three systems. If it passes, correct the paragraph above, merge and release 0.6.6.
 2. Try the Visual Studio generator on other people's projects on a Windows computer. Their names must not go into Actions, and there is no such computer to use yet.
 3. Bazel, Meson and Xcode are not planned.
 4. From 21 January only audit and bug fixes.
@@ -88,7 +88,7 @@ Changing the code on purpose again, 27 December, only the parts of `record.cpp` 
 
 Result of the reading, 31 December. Three errors were behind them, and each got a failing test first: a backslash in `--gtest_filter`, only one of the two shard variables, and a filter in a program with two frameworks. With the new tests 671 of 756 changes are noticed and 85 are not:
 
-- 3 are in a line for Windows, which was not compiled.
+- 3 were in a line for Windows, which was not compiled. The line was wrong and is gone.
 - 9 are noticed with another GoogleTest: 8 with version 1.10, which shows its help for `-h`, `-?` and `/?`, and 1 with the development version, which has `--gtest_fail_if_no_test_selected`.
 - 73 change no result that a test could show. Most of them ask the program although the answer is known, or ask it again. Others matter only if the time limit is hit exactly. The rest are conditions that another one repeats, a comparison one character behind the end of a name, or the wording of a note.
 
