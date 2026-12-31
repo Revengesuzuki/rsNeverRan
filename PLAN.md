@@ -93,11 +93,21 @@ Six projects of other people have been tried, see the README. Each check got a m
 
 CI passed on Linux, macOS and Windows, with the `gcov` of Xcode too. The commands of the README, apart from `git clone`, were run in an empty directory with a fresh copy of the source. The Action ran in rsNeverRan-example with coverage in the Linux job.
 
-The candidate for 3.0.0 is Python: tests of pytest that are in the source and in no result file of any job. It has to be tried small first, only by reading files, without starting Python. If it turns out not to work, the comparison with an earlier record is next.
+3.0.0 is Python: tests of pytest that are in the source and in no result file of any job. It was tried small first, on 31 December, with a script that reads the source and the file of `pytest --junitxml`, and with five projects of other people. They have 2,643 test functions, and 100 were not in the file or only skipped. Most of the 100 are left out on purpose, such as benchmarks, tests with a marker, and tests for Windows. In one of them, two tests have the same name, so Python keeps only the second. That is a loss that pytest does not mention.
+
+The riskiest part was to find the source of a result again, and it works. `classname` is the path with dots and then the classes, also for nested classes, for directories with a dot in the name and with all three values of `junit_family`. `name` has the parameters in brackets at its end. `xunit1` and `legacy` also have the file and the line. What the script got wrong is to be solved in the program:
+
+- A function `test...` in a file that pytest does not collect is no test. The patterns are `test_*.py` and `*_test.py`, or those in `pytest.ini`, `pyproject.toml`, `tox.ini` or `setup.cfg`, and also `testpaths`.
+- An inherited test has the name of the class that inherits it. The class it is written in may be called anything.
+- Methods of a `unittest.TestCase` count in a class of any name.
+- If a whole file skips itself, the result has the file and not the tests.
+- A test that is made by a call or a plugin is in the result and not in the source.
+
+The program must not start Python or import anything, so it needs a reader for the source of its own: strings in triple quotes, indentation, decorators and `class`. `ast` of Python can check it on random files.
 
 1. Try the Visual Studio generator on other people's projects on a Windows computer. Their names must not go into Actions, and there is no such computer to use yet.
 2. Bazel, Meson and Xcode are not planned.
-3. Try the candidate for 3.0.0, and then pass its gate.
+3. Write 3.0.0 on the branch `python`, and then pass its gate.
 
 Main versions come one after the other, 1.0.0, 2.0.0 and 3.0.0, and each brings one large new feature that somebody who uses the program notices. Corrections, audits and documentation only raise the small numbers. Before each main version:
 
