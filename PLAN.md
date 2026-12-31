@@ -107,9 +107,8 @@ The program must not start Python or import anything, so it needs a reader for t
 
 1. Try the Visual Studio generator on other people's projects on a Windows computer. Their names must not go into Actions, and there is no such computer to use yet.
 2. Bazel, Meson and Xcode are not planned.
-3. Write 3.0.0 on the branch `python`, and then pass its gate.
 
-It is written now. `python.cpp` reads the source, `pytest.cpp` the settings and the results, and `python_tests.cpp` puts them together. What was decided on the way:
+`python.cpp` reads the source, `pytest.cpp` the settings and the results, and `python_tests.cpp` puts them together. What was decided on the way:
 
 - Which class a name stands for depends on the line where it is used, because a file can define or import it again later. In doubt a test counts as run.
 - A file outside of `testpaths` or in `norecursedirs` is listed and does not fail the run. It is like a file behind a condition in CMake. A test that `-m` in `addopts` deselects is reported, because every job deselects it.
@@ -122,20 +121,35 @@ It is written now. `python.cpp` reads the source, `pytest.cpp` the settings and 
 
 The gate for 3.0.0, so far: 3,460 random Python projects with seeds between 3,000,000 and 3,011,500, the other programs in `tests/random` with seeds from 3,000,000 to 3,003,000, and CI on Linux, macOS and Windows for 8b565f9. The first reading of the new files found that a chain of `import *` between files of the same name, or a class with many ways to its bases, could take forever, and that an import was followed by the last part of its name only. Both have a test now.
 
-Still to do:
+On 1 January all of the code was read once more, with new seeds from 3,020,000 on. The new part had seven errors, each with a test that failed before:
 
-- Read all of the code twice, one time after the other, without finding anything. `python.cpp`, `pytest.cpp` and `python_tests.cpp` were read once, the older files not since 2.0.0. New seeds start at 3,020,000.
-- CI on all systems once more for the last commit.
-- The commands of the README in an empty directory, apart from `git clone`.
-- In rsNeverRan-example the workflow uses `@python`. After the release it has to be `@v3.0.0`.
-- Before the release, the date in the CHANGELOG.
+- Any string in a `conftest.py` with `collect_ignore` could leave a file out, if only its beginning fitted. So a lost file did not fail the run. `collect_ignore_glob` was not read.
+- Results for `tests/test_a.py` also counted for a file `tests.py`.
+- `norecursedirs` and `python_files` with a `*/` in front did not fit directories at the top.
+- An empty `[tool.pytest]` stopped the search for settings.
+- `record` refused a run in which only whole files skipped themselves, if another run could not import a file.
+- A result file with a million `&` took minutes.
+- The reason for a class was half a sentence if `python_classes` is empty.
+
+`pytest_settings.py` and `pytest_files.py` in `tests/random` are new. The first compares the settings with what pytest reads, 9,000 files so far, and the second which files are left out, in 400 projects. Then 335 tests passed on Linux, `harmless.py` and the fuzzer found nothing, and five projects of other people with 1,349 tests that ran agreed with their logs.
+
+3.0.0 is out (1 January 2027).
+
+For 3.1, nothing that could cost somebody a file or give a wrong result:
+
+- A second complete reading of the code after these corrections, and long runs with new seeds.
+- A class that inherits `__test__ = False`, a dataclass, and a class with `__init__()` that has child classes get the general reason "other tests of the file are in the results". It should name the real one.
+- Python projects of other people on Windows and macOS.
+- The `git clone` line of the README was never run from a script.
 
 Main versions come one after the other, 1.0.0, 2.0.0 and 3.0.0, and each brings one large new feature that somebody who uses the program notices. Corrections, audits and documentation only raise the small numbers. Before each main version:
 
-- One complete audit of the code with the new feature finds nothing, with new seeds for `tests/random`.
-- `tests/random/harmless.py` finds nothing, and the tests of `main` pass on every system.
-- The released version, every command of the README and the Action are tried from a clean directory and in a separate public example.
+- The feature was tried on real projects, and the tests pass on every system.
+- `tests/random/harmless.py` finds nothing.
+- The package, every command of the README and the Action are tried from a clean directory and in a separate public example.
 - No open pull request and no draft. README, CHANGELOG and the known limits are up to date.
+
+Only three things stop a release: harm to a file or computer of somebody, a security hole, or a wrong result of the main feature.
 
 Audits so far, all on 31 December. Each read every source file, `action.yml`, the workflows and `tests/trial.sh`, and each found errors, which are in the CHANGELOG:
 

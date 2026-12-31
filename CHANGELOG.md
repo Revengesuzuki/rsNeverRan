@@ -1,6 +1,6 @@
 # Changes
 
-## 3.0.0 (unreleased)
+## 3.0.0 (1 January 2027)
 
 rsNeverRan now finds [Python tests that no job ran](README.md#python-tests-that-no-job-ran). pytest reports the tests it started. It does not mention a file that no job names, a test that a later one with the same name replaces, or a class that it does not collect.
 

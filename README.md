@@ -260,7 +260,7 @@ The report prints one GitHub annotation per file and writes a table to the job s
 | Python: its class has an `__init__()` or a name that pytest does not collect | yes |
 | Python: pytest read the file, but the test is in no result, for example because of `-m` or `-k` | yes |
 | Python: no result names a test of the file | yes |
-| Python: `testpaths`, `norecursedirs`, `--ignore` in `addopts` or `collect_ignore` leaves the file out | with `--strict` |
+| Python: `testpaths`, `norecursedirs`, `--ignore` in `addopts`, `collect_ignore` or `collect_ignore_glob` leaves the file out | with `--strict` |
 | CMake names the file under a condition no recorded build met | with `--strict` |
 | Only a file rsNeverRan does not interpret names it, such as a Makefile, a Jamfile or a Bazel `BUILD` file | with `--strict` |
 | `#if` removed the test in every recorded build | with `--strict` |
@@ -346,6 +346,7 @@ A test that does part of its work before it skips itself is listed too.
 - Only functions that are written in a `.py` file count. Tests that a plugin, a loop or `type()` makes, doctests and the cases of `runTest()` are in the results and not in the source. `record` says how many there are.
 - If the same name stands in an `if` and its `else`, the results do not say which of the two ran, so both count as run. The same is true if a file imports a test under a condition.
 - Where Python would look for a module is not known. If two files fit an import equally well, a test in one of them can count as run because of the other.
+- A test in which one subtest skips, or that skips while it is cleaned up, looks in the results as if it had skipped as a whole. It is listed as skipped unless it ran without that in another job.
 - If pytest stops early, because of `-x`, a crash or a timeout, the tests after that are reported. If it could not import a file and ran nothing at all, `record` refuses the results.
 - Options on the command line of pytest, such as `-c` or `-o`, are not in the results. If they change what pytest collects, the cause can be wrong. Whether a test ran does not depend on it.
 - A test function in a file whose name pytest does not collect is no test. If the file stands next to test files and nothing imports it, there is a note.
