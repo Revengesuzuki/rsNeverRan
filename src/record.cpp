@@ -192,11 +192,12 @@ std::vector<std::vector<std::string>> shellCommands(const std::string& s) {
     return all;
 }
 
-// ctest empties the log of the last test run, even if it only lists the tests.
+// ctest empties the log of the last test run, even if it only lists the tests. Without a log it makes the directories.
 class KeptLog {
 public:
     explicit KeptLog(const fs::path& build) : log_(build / "Testing/Temporary/LastTest.log"), aside_(build / "Testing/Temporary/LastTest.log.rsneverran") {
         std::error_code ec;
+        for (const fs::path& d : {build / "Testing/Temporary", build / "Testing"}) if (!fs::exists(d, ec)) new_.push_back(d);
         there_ = fs::exists(log_, ec);
         // An earlier call may have been stopped before it could put the log back. Then this one is only that of a list.
         const bool left = fs::exists(aside_, ec) && (!there_ || readFile(log_).find(" Testing: ") == std::string::npos);
@@ -207,14 +208,18 @@ public:
     }
     ~KeptLog() {
         std::error_code ec;
+        fs::remove(fs::path(log_) += ".tmp", ec);  // if ctest was stopped
         if (there_) fs::rename(aside_, log_, ec);
         else fs::remove(log_, ec);
+        for (const auto& d : new_) fs::remove(d, ec);  // only if it is empty
     }
     KeptLog(const KeptLog&) = delete;
     KeptLog& operator=(const KeptLog&) = delete;
 
 private:
+    Pending pending_;
     fs::path log_, aside_;
+    std::vector<fs::path> new_;  // directories that ctest will make
     bool there_ = false;
 };
 
@@ -226,6 +231,7 @@ public:
         openBuild();
         builder_->requireFinished({});
         opt_.scan.skip = build_;
+        for (auto* dirs : {&opt_.scan.exclude, &opt_.scan.include}) for (auto& d : *dirs) nameInSource(d, dirs == &opt_.scan.exclude ? "--exclude " : "--include ");
         tree_ = scanTree(source_, opt_.scan);
         readGraph();
         readCTest();
@@ -266,6 +272,8 @@ private:
         const std::string cache = readFile(build_ / "CMakeCache.txt");
         source_ = fs::canonical(opt_.source.empty() ? fs::path(cacheValue(cache, "CMAKE_HOME_DIRECTORY")) : opt_.source, ec);
         if (ec) throw CannotCheck("source directory not found");
+        if (const fs::path top = fs::canonical(cacheValue(cache, "CMAKE_HOME_DIRECTORY"), ec); !ec && !relativeInside(source_, top).empty())
+            notes_.push_back("--source is below " + top.string() + ", the top directory of the CMake project. Files that only a CMake file above it names are reported as named in no build file");
         named_ = cacheValue(cache, "CMAKE_CACHEFILE_DIR");
         const std::string cmake = cacheValue(cache, "CMAKE_COMMAND");
         builder_ = openBuildSystem({build_, named_.generic_string(), cacheValue(cache, "CMAKE_GENERATOR"), cacheValue(cache, "CMAKE_MAKE_PROGRAM"), cmake, opt_.configuration});
@@ -273,6 +281,18 @@ private:
         ctestProgram_ = cacheValue(cache, "CMAKE_CTEST_COMMAND");
         if (ctestProgram_.empty()) ctestProgram_ = (fs::path(cmake).parent_path() / "ctest").string();
         system_ = systemName();
+    }
+
+    // As scanTree() spells it.
+    void nameInSource(std::string& dir, const std::string& option) {
+#ifdef _WIN32
+        const bool exact = false;  // it may be written in another case
+#else
+        const bool exact = fs::path(dir).is_relative();
+#endif
+        std::error_code ec;
+        if (!fs::is_directory(source_ / dir, ec) || (!exact && relativeInside(source_ / dir, source_).empty())) notes_.push_back(option + dir + " names no directory in " + source_.string() + ", so it changes nothing");
+        else if (!exact) dir = relativeInside(source_ / dir, source_);
     }
 
     void readGraph() {
@@ -456,7 +476,8 @@ private:
 
     void readCTest(const fs::path& dir) {
         std::vector<std::string> args{ctestProgram_, "--show-only=json-v1"};
-        if (!builder_->configuration().empty()) args.insert(args.end(), {"-C", builder_->configuration()});
+        // With one configuration the name still counts for add_test(... CONFIGURATIONS ...), as in "ctest -C Release".
+        if (const std::string c = builder_->configuration().empty() ? opt_.configuration : builder_->configuration(); !c.empty()) args.insert(args.end(), {"-C", c});
         args.insert(args.end(), opt_.ctestArgs.begin(), opt_.ctestArgs.end());
         const KeptLog log(dir);
         auto r = run(args, dir, std::chrono::seconds(300));
@@ -588,6 +609,9 @@ private:
         fs::path cwd = like && !like->cwd.empty() && fs::is_directory(like->cwd) ? fs::path(like->cwd) : full.parent_path();
         Environment env = like ? like->env : Environment{};
         for (const char* name : {"GTEST_TOTAL_SHARDS", "GTEST_SHARD_INDEX"}) env.emplace_back(name, std::nullopt);  // or it lists only one part
+        // A list is no test run and must not count in somebody's coverage.
+        env.emplace_back("GCOV_PREFIX", (scratch_ / "gcov").string());
+        env.emplace_back("LLVM_PROFILE_FILE", (scratch_ / "llvm.profraw").string());
         return run(argv, cwd, opt_.listTimeout, env, withErrors, std::size_t{1} << 28);
     }
 
@@ -749,9 +773,9 @@ private:
             std::vector<std::string> rest = b.gtest ? g.rest : std::vector<std::string>(c->command.begin() + static_cast<std::ptrdiff_t>(at) + 1, c->command.end());
             if (b.catch2) rest = oneByOne(rest);
             // Asked for help or for a list, no program runs a test.
-            if (std::any_of(rest.begin(), rest.end(), [&](const std::string& a) {
-                    return startsWith(a, "--list-") || startsWith(a, "--list_") || a == "--help" || (!b.gtest && a == "-?") || (b.catch2 && a == "-h") ||
-                           (b.boost && (startsWith(a, "--help=") || a == "--version"));
+            const auto end = b.boost ? std::find(rest.begin(), rest.end(), "--") : rest.end();
+            if (std::any_of(rest.begin(), end, [&](const std::string& a) {
+                    return b.boost ? boostOnlyAnswers(a) : a == "--help" || (!b.gtest && a == "-?") || (b.catch2 && (a == "-h" || startsWith(a, "--list-")));
                 })) continue;
             if (b.gtest) {
                 if (g.startsNothing) continue;
@@ -872,7 +896,7 @@ private:
             key.erase(0, std::min(key.size(), key.find_first_not_of('-')));
             if (startsWith(key, "dt-")) key.erase(0, 3);
             if (a.empty() || a[0] != '-') continue;
-            if (key == "ltc" || key == "list-test-cases" || key == "lts" || key == "list-test-suites") return {};
+            if (a.find('=') == a.npos && (key == "ltc" || key == "list-test-cases" || key == "lts" || key == "list-test-suites")) return {};
             const std::string value = a.find('=') == a.npos ? "" : lower(a.substr(a.find('=') + 1));
             if (key == "nr" || key == "no-run") {  // with a value it counts more than without, and the long name more than the short one
                 const bool yes = value == "1" || value == "true" || value == "on" || value == "yes";
@@ -976,6 +1000,17 @@ private:
         for (auto& t : all) t.off = !on.count({t.name, t.file, t.line});
         if (all.empty()) notes_.push_back(b.path + " lists no tests at all");
         std::move(all.begin(), all.end(), std::back_inserter(b.tests));
+    }
+
+    // Is this option of Boost.Test a question? It can be shortened as long as it is clear.
+    static bool boostOnlyAnswers(const std::string& a) {
+        if (!startsWith(a, "--")) return a == "-?";
+        const auto eq = std::min(a.find('='), a.size());
+        const std::string key = a.substr(2, eq - 2), value = lower(a.substr(eq));
+        if (key.empty()) return false;
+        if (startsWith("help", key) || startsWith("version", key)) return true;
+        if (key.size() < 6) return false;  // --list_ may be two of them
+        return startsWith("list_content", key) || (startsWith("list_labels", key) && value != "=no" && value != "=n" && value != "=0" && value != "=false");
     }
 
     // Boost.Test: --run_test=suite/case,case2:other -t suite --run_test=a*

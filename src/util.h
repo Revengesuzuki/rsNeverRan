@@ -32,8 +32,20 @@ RunResult run(const std::vector<std::string>& argv, const fs::path& cwd,
               std::chrono::seconds timeout = std::chrono::seconds(120), const Environment& env = {}, bool withErrors = false,
               std::size_t maxOutput = std::size_t{1} << 31);
 
-// Stops the program that run() is waiting for if somebody stops us.
+// Stops the program that run() is waiting for if somebody stops us. Called once by main().
 void stopTogether();
+
+// There is something on the disk to put back or remove. While one of these lives, a signal does not end
+// the program at once. run() and stopIfAsked() throw Stopped, and the last one to go ends it.
+class Pending {
+public:
+    Pending();
+    ~Pending();
+    Pending(const Pending&) = delete;
+    Pending& operator=(const Pending&) = delete;
+};
+struct Stopped {};
+void stopIfAsked();
 
 std::string systemName();                 // "Linux x86_64"
 bool isExecutable(const fs::path& p);
@@ -49,6 +61,7 @@ public:
     fs::path operator/(const std::string& name) const { return path_ / name; }
 
 private:
+    Pending pending_;  // goes after the directory
     fs::path path_;
 };
 

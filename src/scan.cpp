@@ -361,7 +361,7 @@ std::vector<std::string> submodulePaths(const fs::path& root) {
 // source tree. Empty if this is no Git checkout.
 std::set<std::string> ignoredByGit(const fs::path& root) {
     std::set<std::string> v;
-    const auto r = run({"git", "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"}, root, std::chrono::seconds(60));
+    const auto r = run({"git", "-c", "core.fsmonitor=false", "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"}, root, std::chrono::seconds(60));
     if (!r.started || r.code != 0) return v;
     for (std::size_t at = 0, end; (end = r.out.find('\0', at)) != r.out.npos; at = end + 1)
         if (std::string p = r.out.substr(at, end - at); endsWith(p, "/")) v.insert(p.substr(0, p.size() - 1));
@@ -499,6 +499,7 @@ SourceTree scanTree(const fs::path& root, const ScanOptions& options) {
     const std::set<std::string> ignored = options.guessVendored ? ignoredByGit(root) : std::set<std::string>{};
 
     for (auto it = fs::recursive_directory_iterator(root, fs::directory_options::skip_permission_denied); it != fs::recursive_directory_iterator(); ++it) {
+        stopIfAsked();
         const auto rel = it->path().lexically_relative(root).generic_string();
         const bool inSkipped = partly.count(rel.substr(0, std::min(rel.rfind('/'), rel.size())));
         if (it->is_symlink()) {

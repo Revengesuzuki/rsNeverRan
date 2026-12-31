@@ -37,11 +37,16 @@ std::string readFile(const fs::path& p) {
 }
 
 void writeFile(const fs::path& p, const std::string& text) {
+    std::error_code ec;
+    if (fs::is_symlink(p, ec) && !fs::exists(p, ec)) throw CannotCheck("cannot write " + p.string() + ", a link to a file that does not exist");
     if (p.has_parent_path()) fs::create_directories(p.parent_path());
     std::ofstream out(p, std::ios::binary);
+    if (!out) throw CannotCheck("cannot write " + p.string());
     out << text;
     out.close();
-    if (!out) throw CannotCheck("cannot write " + p.string());
+    if (out) return;
+    if (fs::is_regular_file(p, ec)) fs::resize_file(p, 0, ec);  // half of it would pass for a file of somebody else
+    throw CannotCheck("cannot write all of " + p.string());
 }
 
 std::vector<std::string> splitLines(std::string_view text) {
@@ -75,7 +80,9 @@ std::string printable(std::string_view s) {
         else if (c == '[' && endsWith(o, "##")) o += " [";
         else o += s[i];
     }
-    return (startsWith(trim(o), "::") ? "\\" : "") + o;
+    // GitHub also skips spaces that are not ASCII before a command. Every letter outside ASCII counts as one here.
+    const auto first = std::find_if(o.begin(), o.end(), [](char c) { return c != ' ' && static_cast<unsigned char>(c) < 0x80; });
+    return (startsWith(std::string_view(o).substr(static_cast<std::size_t>(first - o.begin())), "::") ? "\\" : "") + o;
 }
 
 bool startsWith(std::string_view s, std::string_view p) { return s.substr(0, p.size()) == p; }
