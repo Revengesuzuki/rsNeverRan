@@ -118,6 +118,40 @@ TEST_F(Merge, AllowFileNeedsReasonsAndReportsStaleLines) {
     EXPECT_THROW(report({rec}, false, dir.path() / "allow"), CannotCheck);
 }
 
+TEST_F(Merge, AnAllowFileMayStartWithAByteOrderMark) {
+    dir.write("allow", "\xEF\xBB\xBFt.cpp  # runs by hand\n");
+    EXPECT_EQ(report({record("linux", State::NotCompiled)}, false, dir.path() / "allow").allowed, 1u);
+}
+
+TEST_F(Merge, ARecordNamesOnlyFilesBelowTheSource) {
+    for (const std::string name : {"/dev/zero", "../t.cpp", "x/../../t.cpp", "x/../t.cpp", "", "."}) {
+        Record r;
+        r.hashes = {{"t.cpp", textHash(source)}, {name, "0"}};
+        writeFile(dir.path() / "r.json", r.toJson().dump());
+        try {
+            report({dir.path() / "r.json"});
+            ADD_FAILURE() << name;
+        } catch (const CannotCheck& e) {
+            EXPECT_NE(std::string(e.what()).find("outside the source"), std::string::npos) << name << ": " << e.what();
+        }
+    }
+}
+
+// GitHub reads commands from the log of a step, and a terminal reads control characters.
+TEST_F(Merge, TextFromARecordCannotGiveOrders) {
+    const std::string evil = "::add-mask::x\n::error::y\r##[error]z\x1B[31m\xC2\x9B" "1m\x7F";
+    Record r;
+    r.job = evil;
+    r.hashes["t.cpp"] = textHash(source);
+    r.notes = r.skippedDirs = {evil};
+    r.tests.push_back({"t.cpp", 2, evil, Framework::GoogleTest, State::NotLinked, evil});
+    writeFile(dir.path() / "r.json", r.toJson().dump());
+    const auto rep = report({dir.path() / "r.json"});
+    const std::string all = asText(rep, true) + asMarkdown(rep);
+    for (const auto& line : splitLines(all)) EXPECT_NE(trim(line).substr(0, 2), "::") << line;
+    for (const std::string bad : {"##[", "\x1B", "\xC2\x9B", "\x7F", "\r"}) EXPECT_EQ(all.find(bad), std::string::npos) << all;
+}
+
 TEST_F(Merge, AnnotationsEscapeWorkflowCommands) {
     const auto r = report({record("linux", State::NotLinked, "50%\n::error::x")});
     EXPECT_EQ(asAnnotations(r), "::error file=t.cpp,line=2,title=1 test not in any recorded build::Compiled, but missing from the test binary: 50%25%0A::error::x\n");
@@ -166,7 +200,7 @@ TEST_F(Output, TextHasTheNumbersFirstAndFiveTestsPerFile) {
         "       8  File is named in no build file\n       1  Compiled, but missing from the test binary\n";
     const std::string tail = "Not checked: 1 test macro, Unity.\nNot checked: 3 test macros, home-made.\nSkipped as third-party code or ignored by Git: third_party out\nNote: a | b\n";
     const std::string files = "File is named in no build file\n  a,b.cpp  7 tests\n    nothing names it\n      line 1  A.T1\n      line 2  A.T2\n      line 3  A.T3\n      line 4  A.T4\n      line 5  A.T5\n";
-    const std::string rest = "  b.cpp  1 test\n    nothing\nnames `<it>`\n      line 3  B.One\nCompiled, but missing from the test binary\n  c.cpp  1 test\n    50% lost:\r\nyes\n      line 4  C.One\n";
+    const std::string rest = "  b.cpp  1 test\n    nothing names `<it>`\n      line 3  B.One\nCompiled, but missing from the test binary\n  c.cpp  1 test\n    50% lost:  yes\n      line 4  C.One\n";
     const std::string guarded = "Removed by #if in every recorded build\n  d.cpp  1 test\n    #if X\n      line 5  D.One\n", unclear = "Could not be checked\n  e.cpp  1 test\n    it did not answer\n      line 6  E.One\n";
     auto body = [&](const std::string& text) { return text.substr(0, text.rfind('\n', text.size() - 2) + 1); };  // without the verdict
     EXPECT_EQ(body(asText(r, false)), head + "       1  Removed by #if in every recorded build (not a failure)\n       1  Could not be checked\n\n" + files + "      and 2 more\n" + rest + unclear +
@@ -204,7 +238,7 @@ TEST_F(Output, VerdictSaysWhatWasFound) {
 TEST_F(Output, MarkdownIsATable) {
     EXPECT_EQ(asMarkdown(r), "### rsNeverRan: 9 tests not in any recorded build; 1 more test could not be checked. Not checked: 4 test macros of other frameworks\n\n1234550 of 1234567 tests in the source are in at least one of 2 recorded builds.\n\n"
                              "| Tests | File | Cause | Evidence |\n|---:|---|---|---|\n| 7 | a,b.cpp | **File is named in no build file** | nothing names it |\n"
-                             "| 1 | b.cpp | **File is named in no build file** | nothing names \\`\\<it>\\` |\n| 1 | c.cpp | **Compiled, but missing from the test binary** | 50% lost:\r yes |\n"
+                             "| 1 | b.cpp | **File is named in no build file** | nothing names \\`\\<it>\\` |\n| 1 | c.cpp | **Compiled, but missing from the test binary** | 50% lost:  yes |\n"
                              "| 1 | d.cpp | Removed by #if in every recorded build | #if X |\n| 1 | e.cpp | Could not be checked | it did not answer |\n"
                              "\nNot checked: 1 test macro, Unity.\n\nNot checked: 3 test macros, home-made.\n\nNote: a \\| b\n");
     EXPECT_EQ(asMarkdown(Report{}), "### rsNeverRan: no test found\n\n0 of 0 tests in the source are in at least one of 0 recorded builds.\n\n");
@@ -538,6 +572,20 @@ TEST(BuildFiles, AGlobOverAllFilesOfAVariableDirectoryMeansTheFilesBelow) {
     for (const auto* f : {"docs/a_test.cpp", "docs/more/b_test.cpp"}) EXPECT_EQ(b.find(f).kind, Mention::Kind::Conditional) << f;
     EXPECT_EQ(b.find("docs/a_test.cpp").where, "docs/CMakeLists.txt:2");
     for (const auto* f : {"a_test.cpp", "tests/a_test.cpp", "other/a_test.cpp"}) EXPECT_EQ(b.find(f).kind, Mention::Kind::Nowhere) << f;
+}
+
+TEST(BuildFiles, SurvivesVeryLongLines) {
+    TempDir d;
+    const std::string many(1'500'000, 'a');
+    std::string names, ifs, parens;
+    for (int i = 0; i < 100'000; ++i) names += "old/b_test.cpp ", ifs += "if(", parens += "(";
+    d.write("CMakeLists.txt", "add_executable(t a_test.cpp) # " + names + "\nset(X " + many + ")\nset(Y " + many + "${Z}.cpp)\nadd_executable(u c_test.cpp)\n");
+    d.write("ifs/CMakeLists.txt", ifs + "\n" + names + "\n");
+    d.write("parens/CMakeLists.txt", parens + "\n" + names + "\n" + many + "(" + names + ")\n");
+    d.write("open/CMakeLists.txt", "file(GLOB X " + std::string(200'000, '\n') + "include(" + std::string(200'000, '\n'));
+    const BuildFiles b(d.path(), {});
+    EXPECT_EQ(b.find("a_test.cpp").where, "CMakeLists.txt:1");
+    EXPECT_EQ(b.find("c_test.cpp").where, "CMakeLists.txt:4");
 }
 
 TEST(BuildFiles, KnowsWhichOfTwoFilesIsMeant) {
