@@ -14,9 +14,9 @@ namespace {
 std::string plainXml(std::string_view s) {
     std::string o;
     for (std::size_t i = 0; i < s.size(); ++i) {
-        const auto end = s[i] == '&' ? s.find(';', i) : s.npos;
-        if (end == s.npos || end - i > 10) { o += s[i]; continue; }
-        const std::string_view e = s.substr(i + 1, end - i - 1);
+        const auto length = s[i] == '&' ? s.substr(i, 11).find(';') : s.npos;
+        if (length == s.npos) { o += s[i]; continue; }
+        const std::string_view e = s.substr(i + 1, length - 1);
         unsigned long code = 0;
         if (e == "lt") o += '<';
         else if (e == "gt") o += '>';
@@ -35,7 +35,7 @@ std::string plainXml(std::string_view s) {
                 for (int k = more - 1; k >= 0; --k) o += static_cast<char>(0x80 | ((code >> (6 * k)) & 0x3F));
             }
         } else { o += s[i]; continue; }
-        i = end;
+        i += length;
     }
     return o;
 }
@@ -211,7 +211,7 @@ bool readToml(std::string_view s, const std::vector<std::string>& prefixes, Pyte
     };
     auto known = [&](const std::string& whole) -> std::string {
         for (const auto& p : prefixes) {
-            if (whole == p || startsWith(whole, p + ".")) found = true;
+            if ((whole == p && p != "tool.pytest") || startsWith(whole, p + ".")) found = true;  // an empty [tool.pytest] is none
             if (startsWith(whole, p + ".")) return whole.substr(p.size() + 1);
         }
         return "";

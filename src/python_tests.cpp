@@ -39,9 +39,10 @@ std::vector<std::string> parts(const std::string& s, char by) {
     return v;
 }
 
-// fnmatch_ex() of pytest: a pattern without a slash is for the name alone.
+// fnmatch_ex() of pytest: a pattern without a slash is for the name alone, any other for the whole path. Directories
+// above the source have no name here.
 bool pathMatch(const std::string& pattern, const std::string& path) {
-    return pattern.find('/') == pattern.npos ? fileNameMatch(pattern, baseName(path)) : fileNameMatch("*/" + pattern, "/" + path);
+    return pattern.find('/') == pattern.npos ? fileNameMatch(pattern, baseName(path)) : fileNameMatch("*/" + pattern, "/././././" + path);
 }
 
 bool nameFits(const std::vector<std::string>& options, const std::string& name) {
@@ -52,6 +53,24 @@ bool nameFits(const std::vector<std::string>& options, const std::string& name) 
 
 // "pytest.mark.slow(1)" -> pytest.mark.slow
 std::string called(const std::string& decorator) { return trim(std::string_view(decorator).substr(0, decorator.find('('))); }
+
+// The strings in a conftest.py that may name something for collect_ignore, without what an f-string puts in front.
+std::vector<std::string> stringsIn(const std::string& text) {
+    std::vector<std::string> v;
+    const bool globs = text.find("collect_ignore_glob") != text.npos;
+    for (const auto& l : splitLines(text))
+        for (std::size_t i = 0; (i = l.find_first_of("\"'", i)) != l.npos; ++i) {
+            const auto end = l.find(l[i], i + 1);
+            if (end == l.npos) break;
+            std::string s = l.substr(i + 1, end - i - 1);
+            s.erase(0, s.rfind('}') + 1);
+            while (startsWith(s, "./") || startsWith(s, "/")) s.erase(0, s.find('/') + 1);
+            while (endsWith(s, "/")) s.pop_back();
+            if (!s.empty() && (globs || s.find('*') == s.npos)) v.push_back(std::move(s));
+            i = end;
+        }
+    return v;
+}
 
 struct Def {
     std::vector<int> bases;      // classes, by their place in classes_
@@ -118,7 +137,7 @@ private:
             m.py = readPython(text);
             m.defs.resize(m.py.names.size());
             for (std::size_t i = 0; i < m.py.names.size(); ++i) m.byName[{m.py.names[i].inside, m.py.names[i].name}].push_back(static_cast<int>(i));
-            if (baseName(rel) == "conftest.py" && text.find("collect_ignore") != text.npos) ignoring_[dirName(rel)] = text;
+            if (baseName(rel) == "conftest.py" && text.find("collect_ignore") != text.npos) ignoring_[dirName(rel)] = stringsIn(text);
         });
         for (const auto& d : skipped) if (std::find(r_.skippedDirs.begin(), r_.skippedDirs.end(), d) == r_.skippedDirs.end()) r_.skippedDirs.push_back(d);
         std::sort(r_.skippedDirs.begin(), r_.skippedDirs.end());
@@ -407,6 +426,7 @@ private:
 
         std::size_t known = 0, unknown = 0;
         bool ran = false;
+        std::string broken;
         std::string example;
         for (const auto& t : results) {
             const std::string where = t.classname.empty() ? t.name : t.classname;
@@ -422,6 +442,7 @@ private:
                     if (!w.classes.empty() || (!t.skipped && !t.broken)) continue;
                     w.module->skipped |= t.skipped;
                     w.module->broken |= t.broken;
+                    if (t.broken) broken = w.module->file;
                     if (w.module->why.empty()) w.module->why = t.why;
                     w.module->collected = found = true;
                     continue;
@@ -434,15 +455,16 @@ private:
                         at(p).skipped = true;
                     } else at(p).ran = true;
                 }
-                w.module->named = true;
                 w.module->collected |= !tests.empty();
             }
+            // Of "tests.test_a" the first reading is tests/test_a.py, and the last a class in tests.py.
+            if (!found && !fit.empty() && !t.classname.empty()) fit.front().module->named = true;
             ++(found ? known : unknown);
             if (!found && example.empty()) example = where + (t.classname.empty() ? "" : "::" + t.name);
         }
         if (known == 0) throw CannotCheck("none of the " + std::to_string(results.size()) + " tests in " + file.string() + " is in " + source_.string() + ". The first is " + example + ". Is that the right --source?");
-        if (!ran)  // pytest stops before the first test if it cannot import a file, unless it is told to go on
-            for (const auto& [_, m] : modules_) if (m.broken) throw CannotCheck("pytest could not import " + m.file + " and ran no test. The error is in " + file.string());
+        if (!ran && !broken.empty())  // pytest stops before the first test if it cannot import a file, unless it is told to go on
+            throw CannotCheck("pytest could not import " + broken + " and ran no test. The error is in " + file.string());
         if (unknown) r_.notes.push_back(std::to_string(unknown) + " of " + std::to_string(results.size()) + " results in " + file.string() + " belong to no test function in the source, for example " + example);
     }
 
@@ -462,11 +484,12 @@ private:
     std::string whatLeavesOut(const Module& m) {
         const PytestSettings& s = *m.settings;
         const std::string in = " in " + s.file;
-        for (const auto& [dir, text] : ignoring_)
-            if (below(m.file, dir)) {
-                std::string p = m.file;
-                for (; below(p, dir) && p != dir; p = dirName(p)) if (const std::string b = baseName(p); text.find("\"" + b + "\"") != text.npos || text.find("'" + b + "'") != text.npos || text.find("/" + b) != text.npos) return "collect_ignore in " + joined(dir, "conftest.py") + " names " + p;
-            }
+        for (const auto& [dir, strings] : ignoring_)
+            if (below(m.file, dir))
+                for (std::string p = m.file; below(p, dir) && p != dir; p = dirName(p))
+                    // "lib/a.py", or only the end of it behind a variable. One with a * is for collect_ignore_glob.
+                    if (std::any_of(strings.begin(), strings.end(), [&, d = dir](const std::string& s) { return p == s || endsWith(p, "/" + s) || (s.find('*') != s.npos && fileNameMatch(joined(d, s), p)); }))
+                        return "collect_ignore in " + joined(dir, "conftest.py") + " names " + p;
         const std::string inside = s.dir.empty() || !below(m.file, s.dir) ? m.file : m.file.substr(s.dir.size() + 1);
         auto isBelow = [&](std::string pattern) {
             while (startsWith(pattern, "./")) pattern.erase(0, 2);
@@ -507,7 +530,7 @@ private:
         if (!nameFits(m.settings->classes, n.name)) {
             std::string all;
             for (const auto& x : m.settings->classes) all += (all.empty() ? "" : ", ") + (x.find_first_of("*?[") == x.npos ? x + "*" : x);
-            return "pytest collects " + all + " and children of unittest.TestCase, not a class named " + n.name;
+            return "pytest collects " + (all.empty() ? "only" : all + " and") + " children of unittest.TestCase, not a class named " + n.name;
         }
         std::string made;
         any(p, [&](const Place& q) {
@@ -644,7 +667,7 @@ private:
     std::map<Place, bool> unittest_;
     std::map<int, std::vector<int>> derivedOf_;
     std::map<std::string, PytestSettings> settings_;
-    std::map<std::string, std::string> ignoring_;  // directory -> its conftest.py, if that has a collect_ignore
+    std::map<std::string, std::vector<std::string>> ignoring_;  // directory -> the strings in its conftest.py, if that has a collect_ignore
     std::string root_;  // of --rootdir
     std::set<std::string> roots_, imported_, withTests_;
     std::map<std::pair<std::string, std::string>, std::vector<Module*>> imports_;  // what modulesNamed() found, by directory
