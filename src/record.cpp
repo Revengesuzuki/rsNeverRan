@@ -13,6 +13,7 @@
 
 #include "buildfiles.h"
 #include "buildsystem.h"
+#include "coverage.h"
 #include "results.h"
 #include "version.h"
 
@@ -262,6 +263,7 @@ public:
             r.hashes[name] = f.hash;
             for (const auto& t : f.tests) r.tests.push_back(judge(t));
         }
+        readChecks(r);
         nameUnseen();
         if (ctest_.empty() && !usesTesting()) notes_.push_back("CTest lists no tests in this build, so the CTest check was skipped");
         for (const auto& n : notes_)
@@ -284,6 +286,7 @@ private:
         const std::string cmake = cacheValue(cache, "CMAKE_COMMAND");
         builder_ = openBuildSystem({build_, named_.generic_string(), cacheValue(cache, "CMAKE_GENERATOR"), cacheValue(cache, "CMAKE_MAKE_PROGRAM"), cmake, opt_.configuration});
         cmakeModules_ = fs::canonical(cacheValue(cache, "CMAKE_ROOT"), ec);
+        compiler_ = cacheValue(cache, "CMAKE_CXX_COMPILER");
         ctestProgram_ = cacheValue(cache, "CMAKE_CTEST_COMMAND");
         if (ctestProgram_.empty()) ctestProgram_ = (fs::path(cmake).parent_path() / "ctest").string();
         system_ = systemName();
@@ -1521,6 +1524,67 @@ private:
         return r;
     }
 
+    // Which checks in the tests did a run reach? A build with --coverage leaves next to each object
+    // a .gcno from the compiler and a .gcda from the program. gcov only reads them.
+    void readChecks(Record& r) {
+        LineCounts lines;
+        std::size_t unused = 0, old = 0;
+        std::string wrong;
+        bool useless = false;           // the program that reads the data does not work at all
+        std::set<std::string> unread;  // files with data that nobody could read. They may say that a line was reached
+        std::vector<std::string> gcov = opt_.gcov;
+        for (const auto& [object, o] : objects_) {
+            stopIfAsked();
+            const auto matters = [&](const std::string& f) { return !tree_.files.at(f).checks.empty(); };
+            if (std::none_of(o.reads.begin(), o.reads.end(), matters)) continue;
+            const fs::path at = build_ / object;
+            std::error_code ec;
+            if (!fs::is_regular_file(fs::path(at).replace_extension(".gcno"), ec)) continue;
+            const fs::path data = fs::path(at).replace_extension(".gcda");
+            const auto ran = fs::last_write_time(data, ec);
+            if (ec) { ++unused; continue; }
+            const auto skip = [&] { std::copy_if(o.reads.begin(), o.reads.end(), std::inserter(unread, unread.end()), matters); };
+            if (const auto built = fs::last_write_time(at, ec); ec || ran < built) { ++old; skip(); continue; }
+            if (useless) { skip(); continue; }
+            if (gcov.empty()) gcov = gcovOf(compiler_);
+            if (gcov.empty()) { wrong = "there is no gcov next to " + compiler_ + ". Name one with --gcov"; break; }
+            std::vector<std::string> argv = gcov;
+            argv.insert(argv.end(), {"--stdout", data.string()});
+            const auto said = run(argv, scratch_.path(), std::chrono::seconds(300), {}, true);
+            if (!said.started || said.timedOut) { wrong = gcov[0] + (said.started ? " took too long" : " could not be started"); useless = true; skip(); continue; }
+            LineCounts of;
+            std::string why = readGcov(said.out, build_, of);
+            if (why.empty() && said.code != 0) why = splitLines(said.out).empty() ? "exit code " + std::to_string(said.code) : splitLines(said.out).front();
+            if (why.empty() && of.empty()) why = "nothing";
+            if (!why.empty()) { wrong = gcov[0] + " says: " + brief(why) + ". It has to be of the version of the compiler. Name another one with --gcov"; skip(); continue; }
+            for (const auto& [file, counts] : of)
+                if (const auto rel = insideTree(file); tree_.files.count(rel)) for (const auto& [n, yes] : counts) covered_[rel][n] |= yes;
+        }
+        if (!wrong.empty()) notes_.push_back("The coverage could not be read, so some checks that nothing reaches are not noticed: " + wrong);
+        if (old) notes_.push_back("The coverage of " + std::to_string(old) + (old == 1 ? " object is older than the object" : " objects is older than the objects") + " and was not read. Run ctest again before record");
+        if (unused && covered_.empty() && !old && wrong.empty()) notes_.push_back("This build writes coverage, but no test has run yet. Run ctest before record to find checks that nothing reaches");
+        r.hasCoverage = !covered_.empty();
+        std::map<std::string, std::vector<const RecordedTest*>> tests;
+        for (const auto& t : r.tests) tests[t.file].push_back(&t);
+        for (const auto& [file, counts] : covered_) {
+            const auto& f = tree_.files.at(file);
+            for (const auto& c : f.checks) {
+                const auto& t = f.tests.at(c.test);
+                // The line of TEST() itself also counts when the program registers the test.
+                if (tests[file].at(c.test)->state != State::Runs || !anyRan(counts, t.endLine + 1, t.bodyEnd)) continue;
+                // GCC may count the end of the loop around it at the last line of a check.
+                const auto at = counts.lower_bound(c.line);
+                if (at == counts.end() || at->first > c.endLine) continue;  // no code, for example in an #if
+                if (at->second) r.checks[file].reached.insert(c.line);
+                else if (!unread.count(file)) r.checks[file].missed.insert(c.line);
+            }
+        }
+    }
+    static bool anyRan(const std::map<int, bool>& counts, int first, int last) {
+        for (auto l = counts.lower_bound(first); l != counts.end() && l->first <= last; ++l) if (l->second) return true;
+        return false;
+    }
+
     // Does an object of this file go into the program? In doubt, yes.
     bool mayHold(const Binary& b, const std::string& file) const {
         bool known = false;
@@ -1704,7 +1768,7 @@ private:
     std::vector<fs::path> testDirs_;  // where CTest has something to read
     fs::path named_;  // the build directory as CMake wrote it, symlinks included
     std::unique_ptr<BuildSystem> builder_;
-    std::string ctestProgram_, system_;
+    std::string ctestProgram_, system_, compiler_;
     std::vector<std::string> cmakeFiles_;
     std::set<std::string> addedOutside_;
     fs::path cmakeModules_;  // what CMake itself brings
@@ -1725,6 +1789,7 @@ private:
     std::map<std::string, std::vector<std::string>> includers_;
     std::map<std::string, std::vector<const SourceTest*>> catchByName_;
     std::set<std::string> compiled_, targets_;
+    LineCounts covered_;  // by file in the source
     std::vector<std::string> notes_;
 };
 
@@ -1787,6 +1852,18 @@ Json Record::toJson() const {
     j.set("system", system);
     j.set("ctest", usesCTest);
     j.set("log", hasLog);
+    if (hasCoverage) {
+        Json all = Json::object();
+        for (const auto& [file, l] : checks) {
+            Json reached = Json::array(), missed = Json::array(), o = Json::object();
+            for (const int n : l.reached) reached.push(n);
+            for (const int n : l.missed) missed.push(n);
+            o.set("reached", std::move(reached));
+            o.set("missed", std::move(missed));
+            all.set(file, std::move(o));
+        }
+        j.set("checks", std::move(all));
+    }
     Json n = Json::array(), d = Json::array(), h = Json::object(), t = Json::array(), c = Json::array(), g = Json::array();
     for (const auto& x : targets) g.push(x);
     j.set("targets", std::move(g));
@@ -1822,6 +1899,11 @@ Record Record::fromJson(const Json& j, const std::string& where) {
     r.system = j["system"].string();
     r.usesCTest = j["ctest"].boolean();
     r.hasLog = j["log"].boolean();
+    r.hasCoverage = j["checks"].isObject();
+    for (const auto& [file, l] : j["checks"].members()) {
+        for (const auto& n : l["reached"].items()) r.checks[file].reached.insert(n.integer());
+        for (const auto& n : l["missed"].items()) r.checks[file].missed.insert(n.integer());
+    }
     for (const auto& x : j["notes"].items()) r.notes.push_back(x.string());
     for (const auto& x : j["skipped"].items()) r.skippedDirs.push_back(x.string());
     for (const auto& x : j["cmake"].items()) r.cmakeFiles.push_back(x.string());
@@ -1833,6 +1915,7 @@ Record Record::fromJson(const Json& j, const std::string& where) {
         if (k.empty() || k == "." || p.has_root_path() || std::find(p.begin(), p.end(), "..") != p.end()) throw CannotCheck(where + " names a file outside the source: " + k);
         r.hashes[k] = v.string();
     }
+    for (const auto& [file, _] : r.checks) if (!r.hashes.count(file)) throw CannotCheck(where + " has checks in " + file + ", which is not among its files");
     for (const auto& x : j["tests"].items()) {
         RecordedTest t;
         t.file = x["file"].string();

@@ -19,11 +19,13 @@ def wild(p,s): return re.fullmatch(''.join('.*' if c=='*' else '.' if c=='?' els
 bad=0
 for seed in range(int(sys.argv[2]),int(sys.argv[3])):
     r=random.Random(seed);shutil.rmtree(W,ignore_errors=True);S=W+'/s';os.makedirs(S)
-    files={};line={}
+    files={};inside={}
     kinds={}
     for i in range(r.randint(1,6)):
         d=r.choice(['','a/','a b/','a/b/','x-y/']);p=d+'f%d_test.%s'%(i,r.choice(['cpp','cc']))
         n=r.randint(1,5);body='#include <gtest/gtest.h>\n'+''.join('TEST(S%d, T%d) {}\n'%(i,k) for k in range(n))
+        at=n+3;m=r.randint(0,4);body+='TEST(S%d, Checks) {\n'%i+''.join('  EXPECT_EQ(a%d, "|,::%%")%s\n'%(k,r.choice([';','; EXPECT_TRUE(b);']))for k in range(m))+'}\n'
+        for k in range(m): inside[p,at+k]='S%d.Checks'%i
         if r.random()<.2: body=body.replace('\n','\r\n')
         os.makedirs(S+'/'+d,exist_ok=True);open(S+'/'+p,'w',newline='').write(body)
         L=[(k+2,'S%d.T%d'%(i,k)) for k in range(n)]
@@ -41,7 +43,7 @@ for seed in range(int(sys.argv[2]),int(sys.argv[3])):
     if mk: open(S+'/Makefile','w').write(mk)
     if na: os.makedirs(S+'/zz');open(S+'/zz/CMakeLists.txt','w').write(na)
     fw={(p,l,k):r.choice(FW) for p,(h,L) in files.items() for k,(l,_) in enumerate(L)}
-    recs=[];nr=r.randint(1,5);w=[r.random()+.01 for _ in ST]
+    recs=[];covers=[];nr=r.randint(1,5);w=[r.random()+.01 for _ in ST]
     if r.random()<.5: w[0]=0
     for j in range(nr):
         T=[]
@@ -54,7 +56,12 @@ for seed in range(int(sys.argv[2]),int(sys.argv[3])):
                 if f=='unknown framework': s='unclear'
                 T.append(dict(file=p,line=l,name=n,framework=f,state=s,evidence='e%d'%j))
         recs.append(T)
-        json.dump(dict(format=1,tool='rsNeverRan x',job=r.choice(['','job%d'%j,'same']),system='',ctest=True,notes=[],skipped=[],cmake=['CMakeLists.txt'],adds=[],targets=[],files={p:h for p,(h,_) in files.items()},tests=T),open(W+'/r%d.json'%j,'w'))
+        C={}
+        if inside and r.random()<.6:
+            for (p,l) in inside:
+                if r.random()<.8: C.setdefault(p,dict(reached=[],missed=[]))[r.choice(['reached','missed','missed'])].append(l)
+            covers.append(C)
+        json.dump(dict(format=1,**(dict(checks=C) if covers and covers[-1] is C else {}),tool='rsNeverRan x',job=r.choice(['','job%d'%j,'same']),system='',ctest=True,notes=[],skipped=[],cmake=['CMakeLists.txt'],adds=[],targets=[],files={p:h for p,(h,_) in files.items()},tests=T),open(W+'/r%d.json'%j,'w'))
     # expected
     exp={};unk=0;seen=allowed=0;rules=[];txt=''
     allnames=[(p,n) for p,(h,L) in files.items() for _,n in L]
@@ -81,14 +88,23 @@ for seed in range(int(sys.argv[2]),int(sys.argv[3])):
         if hit: allowed+=1;continue
         cause=CA.get(st) or {'none':'no-build-file','comment':'commented-out','cond':'condition-false','other':'other-build-system','notadded':'directory-not-added'}[kinds[c[0]['file']]]
         exp[(c[0]['file'],c[0]['line'],c[0]['name'])]=cause
+    yes={(p,l) for C in covers for p in C for l in C[p]['reached']};all_=yes|{(p,l) for C in covers for p in C for l in C[p]['missed']}
+    lost=set();fine=0
+    for (p,l) in all_-yes:
+        hit=False
+        for R in rules:
+            if wild(R[0],p) and wild(R[1],inside[p,l]): R[3]=hit=True
+        if hit: fine+=1
+        else: lost.add((p,l))
     find=lambda c:c in HARD or(strict and c in SOFT)
-    code=2 if not seen and not allowed and not any_c else 1 if any(map(find,exp.values())) else 2 if 'unclear' in exp.values() else 0
+    code=2 if not seen and not allowed and not any_c else 1 if any(map(find,exp.values())) or (strict and lost) else 2 if 'unclear' in exp.values() else 0
     a=[TOOL,'report','--source',S,'--json',W+'/o.json','--github','--all']+(['--strict'] if strict else [])+(['--allow',W+'/allow'] if txt else [])+[W+'/r%d.json'%j for j in range(nr)]
     x=subprocess.run(a,capture_output=True,text=True)
     try:
         o=json.load(open(W+'/o.json'));got={(e['file'],e['line'],e['name']):e['cause'] for e in o['not_seen']}
         stale=sorted(int(re.search(r'allow:(\d+) matches',n)[1]) for n in o['notes'] if 'matches nothing' in n)
-        A=(got,x.returncode,o['seen'],o['allowed'],o['findings'],stale,o['in_source']);E=(exp,code,seen,allowed,sum(map(find,exp.values())),sorted(R[2] for R in rules if not R[3]),len(recs[0])-unk)
+        c=o.get('checks');told=c and ({(e['file'],e['line']) for e in c['not_reached'] if e['test']==inside[e['file'],e['line']]},c['lines'],c['allowed'],len(c['not_reached']),len(c['jobs']))
+        A=(told,got,x.returncode,o['seen'],o['allowed'],o['findings'],stale,o['in_source']);E=((lost,len(all_),fine,len(lost),len(covers)) if covers else None,exp,code,seen,allowed,sum(map(find,exp.values())),sorted(R[2] for R in rules if not R[3]),len(recs[0])-unk)
     except Exception as e: A=str(e)+x.stderr;E=0
     if A!=E:
         bad+=1

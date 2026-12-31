@@ -18,6 +18,7 @@ struct SourceTest {
     std::string file;   // relative to the source root
     int line = 0;       // line of the macro
     int endLine = 0;    // line of the closing parenthesis
+    int bodyEnd = 0;    // line of the closing brace
     std::string macro;  // TEST_F, TEST_CASE, ...
     std::string suite;  // GoogleTest only
     std::string name;   // Catch2, doctest: the text with escapes resolved; Boost.Test: suite/suite/name
@@ -33,8 +34,16 @@ struct SourceTest {
     bool switchedOff() const;  // DISABLED_, [.], [!benchmark], doctest::skip(), disabled()
 };
 
+// EXPECT_EQ(a, b) and the like in the body of a test.
+struct Check {
+    int line = 0, endLine = 0;
+    std::size_t test = 0;  // which of the tests of the file
+    std::string text;      // the beginning of it, for people
+};
+
 struct ScannedFile {
     std::vector<SourceTest> tests;
+    std::vector<Check> checks;
     std::vector<std::string> includes;
     bool definesTestMacro = false;
     bool reachesOwnMacro = false;  // it, or a file it includes, defines TEST() or the like

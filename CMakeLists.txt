@@ -24,6 +24,7 @@ add_library(rsnr STATIC
   src/build_ninja.cpp
   src/build_vs.cpp
   src/buildfiles.cpp
+  src/coverage.cpp
   src/json.cpp
   src/record.cpp
   src/report.cpp

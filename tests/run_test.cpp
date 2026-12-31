@@ -8,6 +8,11 @@
 #include <csignal>
 #include <sys/resource.h>
 #endif
+#ifdef __linux__
+#include <poll.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
 
 #include "temp_dir.h"
 #include "util.h"
@@ -20,6 +25,25 @@ std::vector<std::string> cmake(std::vector<std::string> args) {
     return args;
 }
 }  // namespace
+
+#ifdef __linux__
+// run() gets this poll(). On a busy machine it may get no time right after poll() has given up.
+static bool busy = false;
+extern "C" int poll(pollfd* p, nfds_t n, int milliseconds) {
+    timespec t{milliseconds / 1000, milliseconds % 1000 * 1'000'000L};
+    const auto r = static_cast<int>(syscall(SYS_ppoll, p, n, milliseconds < 0 ? nullptr : &t, nullptr, 0));
+    if (busy && r == 0 && milliseconds > 0) usleep(100'000);
+    return r;
+}
+
+TEST(Run, ReadsWhatAProgramWritesAtItsEnd) {
+    TempDir dir;
+    busy = true;
+    // One of them ends in the time between.
+    for (const char* wait : {"0.13", "0.15", "0.17"}) EXPECT_EQ(run({"sh", "-c", std::string("sleep ") + wait + "; echo x"}, dir.path()).out, "x\n") << wait;
+    busy = false;
+}
+#endif
 
 TEST(Run, ArgumentsArriveUnchanged) {
     TempDir dir;

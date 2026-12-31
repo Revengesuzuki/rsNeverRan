@@ -3,6 +3,7 @@ include(GoogleTest)
 
 add_executable(rsnr_tests
   build_test.cpp
+  coverage_test.cpp
   json_test.cpp
   report_test.cpp
   results_test.cpp

@@ -102,16 +102,18 @@ RunResult run(const std::vector<std::string>& argv, const fs::path& cwd, std::ch
 
     const auto deadline = std::chrono::steady_clock::now() + timeout;
     char buf[65536];
+    bool ended = false;  // what it wrote last may still be in the pipe
     while (true) {
         auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count();
         if (left <= 0) { r.timedOut = true; break; }
         pollfd p{out[0], POLLIN, 0};
-        const int n = poll(&p, 1, static_cast<int>(std::min<decltype(left)>(left, 100)));
+        const int n = poll(&p, 1, static_cast<int>(std::min<decltype(left)>(left, ended ? 0 : 100)));
         if (n < 0 && errno == EINTR) continue;
         if (n < 0) break;
         if (n == 0) {  // something that the program started may hold its output open
+            if (ended) break;
             siginfo_t done{};
-            if (waitid(P_PID, static_cast<id_t>(pid), &done, WEXITED | WNOWAIT | WNOHANG) == 0 && done.si_pid == pid) break;
+            ended = waitid(P_PID, static_cast<id_t>(pid), &done, WEXITED | WNOWAIT | WNOHANG) == 0 && done.si_pid == pid;
             continue;
         }
         ssize_t got = read(out[0], buf, sizeof buf);

@@ -29,6 +29,18 @@ const std::map<std::string, int, std::less<>> kBoost{
     {"BOOST_DATA_TEST_CASE", 0}, {"BOOST_DATA_TEST_CASE_F", 1},
 };
 
+// A macro that checks something. FAIL() is none, because it is good if nothing reaches that.
+bool checks(std::string_view id) {
+    for (std::string_view p : {"EXPECT_", "ASSERT_", "BOOST_CHECK", "BOOST_REQUIRE"}) if (startsWith(id, p)) return true;
+    for (std::string_view p : {"CATCH_", "DOCTEST_"}) if (startsWith(id, p)) id.remove_prefix(p.size());
+    return id == "CHECK" || id == "REQUIRE" || startsWith(id, "CHECK_") || startsWith(id, "REQUIRE_") || id == "BOOST_TEST" || id == "BOOST_TEST_REQUIRE";
+}
+// What is inside runs in another process, which leaves no coverage behind when it dies.
+bool endsProcess(std::string_view id) {
+    if (!startsWith(id, "EXPECT_") && !startsWith(id, "ASSERT_")) return false;
+    return id.find("_DEATH") != id.npos || endsWith(id, "_EXIT");
+}
+
 // Walks the text once and keeps a line counter.
 class Scanner {
 public:
@@ -36,6 +48,10 @@ public:
 
     ScannedFile go() {
         while (i_ < s_.size()) step();
+        if (!forks_.empty()) {
+            auto& c = result_.checks;
+            c.erase(std::remove_if(c.begin(), c.end(), [&](const Check& x) { return forks_.count(x.test) > 0; }), c.end());
+        }
         return std::move(result_);
     }
 
@@ -141,6 +157,7 @@ private:
             while (identChar(at(e))) ++e;
             // foo.TEST(...) and ns::TEST(...) are ordinary calls
             char before = i_ ? s_[i_ - 1] : '\0';
+            if (const auto id = s_.substr(i_, e - i_); i_ < bodyEnd_ && before != '.' && before != '>' && (id == "fork" || id == "vfork") && at(skipBlank(e)) == '(') forks_.insert(result_.tests.size() - 1);
             if (before != '.' && before != ':' && before != '>') macro(std::string(s_.substr(i_, e - i_)), e);
             else i_ = e;
             return;
@@ -188,7 +205,66 @@ private:
         }
     }
 
+    // A check that can only fail, as EXPECT_TRUE(false), stands where nothing may come. text: its arguments
+    static bool alwaysFails(std::string_view id, const std::string& text) {
+        const bool no = id.find("_FALSE") != id.npos;
+        const auto plain = {"CHECK", "REQUIRE", "TEST", "_TRUE", "_MESSAGE", "_UNARY", "_NOFAIL"};
+        if (!no && std::none_of(plain.begin(), plain.end(), [&](std::string_view end) { return endsWith(id, end); })) return false;  // EXPECT_EQ(0, x)
+        const std::string first = trim(std::string_view(text).substr(0, text.find_first_of(",)")));
+        if (!no) return first == "false" || first == "0" || first == "nullptr" || first == "!true" || startsWith(first, "!\"") || startsWith(first, "false &&") || startsWith(first, "0 &&");
+        if (!startsWith(first, "\"")) return first == "true" || first == "1" || first == "!false" || startsWith(first, "true ||");
+        std::size_t end = text.find('"') + 1;
+        while (end < text.size() && text[end] != '"') end += text[end] == '\\' ? 2 : 1;
+        end = text.find_first_not_of(" \t\r\n", std::min(end + 1, text.size()));
+        return end != text.npos && (text[end] == ',' || text[end] == ')');
+    }
+
+    void check(const std::string& id, std::size_t after) {
+        const std::size_t open = skipBlank(after);
+        i_ = after;
+        if (at(open) != '(') return;
+        nested_ = after < checkEnd_ ? nested_ + 1 : 0;
+        if (nested_ > 20) return;
+        std::string text;
+        std::size_t e = open;
+        for (int depth = 0; e < s_.size(); ++e) {
+            const char x = s_[e];
+            const auto t = skipToken(e), to = t == e ? e + 1 : t;
+            if (text.size() < 200 && (x != '/' || t == e)) text += s_.substr(e, to - e);
+            if (t != e) { e = t - 1; continue; }
+            if (x == '(') ++depth;
+            if (x == ')' && --depth == 0) break;
+        }
+        if (nested_ == 0) checkEnd_ = e;
+        if (endsProcess(id)) processEnd_ = std::max(processEnd_, e);
+        else if (after < processEnd_) return;
+        if (alwaysFails(id, text.substr(1))) return;
+        Check c;
+        auto lines = [&](std::size_t from, std::size_t to) { return static_cast<int>(std::count(s_.begin() + static_cast<std::ptrdiff_t>(from), s_.begin() + static_cast<std::ptrdiff_t>(to), '\n')); };
+        c.line = line_;
+        c.endLine = line_ + lines(after, std::min(e, s_.size()));
+        c.test = result_.tests.size() - 1;
+        for (char x : id + text) if (!std::isspace(static_cast<unsigned char>(x))) c.text += x; else if (!c.text.empty() && c.text.back() != ' ') c.text += ' ';
+        if (c.text.size() > 100) {
+            std::size_t n = 97;
+            while ((c.text[n] & 0xC0) == 0x80) --n;  // not in the middle of a letter
+            c.text = c.text.substr(0, n) + "...";
+        }
+        result_.checks.push_back(std::move(c));
+    }
+
+    // Where the body that starts after the parentheses ends.
+    std::size_t endOfBody(std::size_t k) const {
+        for (int depth = 0; k < s_.size(); ++k) {
+            if (const auto t = skipToken(k); t != k) { k = t - 1; continue; }
+            if (s_[k] == '{') ++depth;
+            if (s_[k] == '}' && --depth <= 0) return k;
+        }
+        return s_.size();
+    }
+
     void macro(const std::string& id, std::size_t after) {
+        if (after < bodyEnd_ && checks(id)) { check(id, after); return; }
         std::string_view bare = id;
         for (std::string_view p : {"CATCH_", "DOCTEST_"}) if (startsWith(bare, p)) bare.remove_prefix(p.size());
         const bool g = kGtest.count(id) > 0;
@@ -257,6 +333,11 @@ private:
             else if (args.size() > n + 1) unquote(args[n + 1], t.tags);
             if (startsWith(bare, "SCENARIO")) t.name = "Scenario: " + t.name;
         }
+        // With a brace in each branch of an #if there may be no end.
+        inBody_ = i_ < bodyEnd_ ? inBody_ + 1 : 0;
+        if (!result_.tests.empty() && result_.tests.back().bodyEnd >= t.line) result_.tests.back().bodyEnd = t.line - 1;
+        bodyEnd_ = bodyEnd_ == s_.size() || inBody_ > 100 ? s_.size() : endOfBody(i_);
+        t.bodyEnd = line_ + static_cast<int>(std::count(s_.begin() + static_cast<std::ptrdiff_t>(i_), s_.begin() + static_cast<std::ptrdiff_t>(bodyEnd_), '\n'));
         result_.tests.push_back(std::move(t));
     }
 
@@ -316,6 +397,12 @@ private:
     bool lineStart_ = true;
     std::vector<std::pair<int, std::string>> guards_;
     std::vector<std::string> suites_;  // open Boost.Test suites
+    std::size_t bodyEnd_ = 0;     // of the test we are in
+    int inBody_ = 0;              // tests in the body of a test, one in the other
+    std::size_t checkEnd_ = 0;    // of the check we are in
+    std::size_t processEnd_ = 0;  // of EXPECT_DEATH(...)
+    int nested_ = 0;              // checks in the arguments of a check
+    std::set<std::size_t> forks_; // tests that start a process, which may leave with _exit() and without its coverage
     ScannedFile result_;
 };
 
