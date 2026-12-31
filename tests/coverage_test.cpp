@@ -28,11 +28,19 @@ TEST(Checks, AreFoundInTheBodyOfATest) {
 
 TEST(Checks, ThatMustNotBeReachedDoNotCount) {
     EXPECT_EQ(checksIn("TEST(A, B) {\n  FAIL();\n  ADD_FAILURE() << 1;\n  EXPECT_TRUE(false) << 2;\n  ASSERT_FALSE( true );\n  EXPECT_TRUE(!\"no\");\n  CHECK(false);\n  EXPECT_FALSE(false_);\n}\n"), (Lines{"8-8 EXPECT_FALSE(false_)"}));
+    EXPECT_EQ(checksIn("TEST(A, B) {\n  EXPECT_TRUE(0 && \"no\");\n  EXPECT_FALSE(\"no\");\n  EXPECT_FALSE(true || x);\n  EXPECT_FALSE(1); CHECK(!true); CHECK_FALSE(!false);\n  ASSERT_TRUE(nullptr);\n  EXPECT_TRUE(0 < x);\n  EXPECT_FALSE(\"no\"_s == x);\n  EXPECT_EQ(0, x);\n  CHECK_EQ(false, x);\n  BOOST_CHECK_EQUAL(0, x);\n  EXPECT_FALSE(\"a, \\\"b)\" );\n}\n"),
+              (Lines{"7-7 EXPECT_TRUE(0 < x)", "8-8 EXPECT_FALSE(\"no\"_s == x)", "9-9 EXPECT_EQ(0, x)", "10-10 CHECK_EQ(false, x)", "11-11 BOOST_CHECK_EQUAL(0, x)"}));
 }
 
 TEST(Checks, InAProcessThatDiesAreLeftOut) {
     EXPECT_EQ(checksIn("TEST(A, B) {\n  EXPECT_DEATH({\n    EXPECT_TRUE(a);\n  }, \"\");\n  EXPECT_TRUE(b);\n  ASSERT_EXIT(EXPECT_TRUE(c), x, \"\");\n}\n"),
               (Lines{"2-4 EXPECT_DEATH({ EXPECT_TRUE(a); }, \"\")", "5-5 EXPECT_TRUE(b)", "6-6 ASSERT_EXIT(EXPECT_TRUE(c), x, \"\")"}));
+}
+
+// The new process may leave with _exit(), and then nothing says what it has reached.
+TEST(Checks, InATestThatForksAreLeftOut) {
+    EXPECT_EQ(checksIn("TEST(A, B) {\n  EXPECT_TRUE(a);\n  if (fork() == 0) {\n    EXPECT_TRUE(b);\n    _exit(0);\n  }\n}\nTEST(A, C) {\n  if (::vfork () == 0) EXPECT_TRUE(c);\n}\nTEST(A, D) {\n  int fork = 1;\n  repo.fork();\n  EXPECT_TRUE(fork);\n}\n"),
+              (Lines{"14-14 EXPECT_TRUE(fork)"}));
 }
 
 TEST(Checks, BelongToTheirTest) {
@@ -73,6 +81,13 @@ TEST(Gcov, AddsUpTheCopiesOfATemplate) {
     EXPECT_EQ(readGcov("        -:    0:Source:/s/t.cpp\n    #####:    3:  a();\n", "/b", l), "");
     ASSERT_EQ(l.size(), 1u);
     EXPECT_TRUE(l.begin()->second.at(3));
+}
+
+TEST(Gcov, TakesNoNameForAComplaint) {
+    LineCounts l;
+    EXPECT_EQ(readGcov("        -:    0:Source:/s/corrupt_test.cpp\n        1:    3:  a();\n------------------\n_ZN23Zip_corrupt_header_TestIiE8TestBodyEv:\n    #####:    4:  b();\n", "/b", l), "");
+    ASSERT_EQ(l.size(), 1u);
+    EXPECT_EQ(l.begin()->second.size(), 2u);
 }
 
 TEST(Gcov, SaysWhatIsWrong) {

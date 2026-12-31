@@ -6,6 +6,7 @@
 #include <cctype>
 #include <chrono>
 #include <cstdlib>
+#include <fstream>
 #include <iostream>
 #include <map>
 #include <set>
@@ -1309,6 +1310,32 @@ TEST_P(Project, ChecksThatNoRunReachesAreListed) {
     ASSERT_EQ(record(), 0);
     EXPECT_NE(said.find("The coverage of 1 object is older than the object"), said.npos) << said;
     EXPECT_NE(said.find("0 of 1 lines"), said.npos) << said;
+}
+
+// The program whose data cannot be read may be the one that reached the line.
+TEST_P(OneGenerator, ACheckIsNotLostIfSomeOfTheDataAreUnreadable) {
+    cmakeLists("foreach(n 1 2)\n  add_executable(p${n} t.cpp)\n  target_compile_definitions(p${n} PRIVATE WHICH=${n})\n  target_link_libraries(p${n} GTest::gtest_main)\n  add_test(NAME t${n} COMMAND p${n})\nendforeach()\n");
+    write("t.cpp", gtest("TEST(A, One) {\n  volatile int n = WHICH;\n  if (n == 2) {\n    EXPECT_EQ(n, 2);\n  }\n}\n"));
+    ASSERT_TRUE(configure("b", {"-DCMAKE_CXX_FLAGS=--coverage"}) && make());
+    ASSERT_EQ(run({(fs::path(RSNR_CMAKE).parent_path() / "ctest").string(), "-C", "Debug"}, dir.path() / "b").code, 0);
+    ASSERT_EQ(record(), 0);
+    EXPECT_NE(said.find("0 of 1 lines"), said.npos) << said;
+
+    fs::path data;
+    for (const auto& e : fs::recursive_directory_iterator(dir.path() / "b"))
+        if (e.path().extension() == ".gcda" && e.path().generic_string().find("/p2.dir/") != std::string::npos) data = e.path();
+    ASSERT_FALSE(data.empty());
+    const auto written = fs::last_write_time(data);
+    fs::last_write_time(data, written - std::chrono::hours(1));
+    ASSERT_EQ(record(), 0);
+    EXPECT_NE(said.find("is older than the object"), said.npos) << said;
+    EXPECT_NE(said.find("0 of 0 lines"), said.npos) << said;
+
+    fs::last_write_time(data, written);
+    std::ofstream(data, std::ios::trunc) << "not what gcov expects";
+    ASSERT_EQ(record(), 0);
+    EXPECT_NE(said.find("The coverage could not be read"), said.npos) << said;
+    EXPECT_NE(said.find("0 of 0 lines"), said.npos) << said;
 }
 #endif
 

@@ -93,6 +93,16 @@ TEST_F(Merge, ACheckIsLostIfNoRunReachesIt) {
     EXPECT_TRUE(r.notes.empty());
 }
 
+// Nobody has compared the hash of such a file.
+TEST_F(Merge, ChecksInAFileThatTheRecordDoesNotNameAreRefused) {
+    const auto p = record("one", State::Runs);
+    Record r = Record::fromJson(Json::parse(readFile(p)), "one");
+    r.hasCoverage = true;
+    r.checks["other.cpp"].missed = {5};
+    writeFile(p, r.toJson().dump());
+    EXPECT_THROW(report({p}), CannotCheck);
+}
+
 TEST_F(Merge, TheOrderOfTheRecordsDoesNotMatter) {
     const auto known = record("known", State::NotBuilt);
     Json j = Json::parse(readFile(known));
