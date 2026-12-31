@@ -21,6 +21,7 @@ Tests were not counted at all:
 Tests were judged wrongly:
 
 - A program that is started by a relative path behind a wrapper or in a script, as in `sh -c "cd sub && ./prog"`, was reported as not started by CTest.
+- A file or directory with a letter outside ASCII, a space, a parenthesis or the like in its name was called "named in no build file" or never added, although CMake names it under a condition.
 - With Makefiles, everything in a directory whose name begins with a dot could not be checked.
 - With Ninja and a directory that has a space in its name, tests in headers and unity builds were listed as not compiled although they ran. Ninja does not learn there which files the compiler read, and does not notice a changed header either. `record` does now.
 - Tests of a unity build whose target was not built were only listed, not reported.
