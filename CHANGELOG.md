@@ -6,10 +6,11 @@ The first audit went on with the rest of the code, the Action and the scripts. E
 
 - `record` emptied `Testing/Temporary/LastTest.log` in the build directory, the log of the last test run. `ctest` does that even if it only lists the tests. The log is put aside now and comes back unchanged.
 - If a command in CTest names the program twice, as in `valgrind --log-file=/build/t.log /build/t`, the wrong place was taken for the start, and the tests of the program could be reported by mistake. The same happened if another name begins like that of the program.
+- Boost.Test leaves out tests of a suite if a filter selects the suite and something else in the same run needs a test in it. `--run_test=*` then runs one test of the suite, and all of them were called started. The filter `/` runs everything, and its tests were reported as never started.
 - A Catch2 program that runs its tests instead of listing them was started five times. Now it is started once, and the record says what happened.
 - If `record` was stopped with Ctrl+C on Linux or macOS while a test program listed its tests, that program went on.
 - `--timeout 5m` was taken for 5 seconds, and a very large number for none.
-- A comment that ends in a backslash goes on in the next line. With Windows line ends a test in that line was counted.
+- A comment or a string that ends in a backslash goes on in the next line. With Windows line ends a test in that line was counted. A test with a comment or such a backslash between its name and its parentheses was not seen at all.
 - A list of Boost.Test in which many tests depend on each other took for ever, and so did one with a suite inside itself. A source file with one number of 600,000 characters or with thousands of `#else` took minutes.
 - `report` ran out of memory if a CMake file had very many words in one comment or under one long condition, or tens of thousands of `else()`. With tens of thousands of files in a report it took very long.
 - Control characters in the reason for a finding still reached the annotations of GitHub Actions.
