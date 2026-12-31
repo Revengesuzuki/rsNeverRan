@@ -323,7 +323,7 @@ void BuildFiles::read(const std::string& rel, const std::string& text, bool cmak
     lists_.insert(cmakeSpelling(rel));
     shorten(code);
     readGlobs(rel, code, at);
-    static const std::regex made(R"(([A-Za-z0-9_.+-]*)\$\{([A-Za-z0-9_]+)\}([A-Za-z0-9_.+-]*\.(c|cc|cpp|cxx|c\+\+|C|cu|mm))(?![A-Za-z0-9_.]))");
+    static const std::regex made(R"(([A-Za-z0-9_.+-]*)\$\{([A-Za-z0-9_]+)\}([A-Za-z0-9_.+-]*\.(c|cc|cpp|cxx|c\+\+|C|CPP|cu|mm|ixx|cppm|cxxm|ccm|c\+\+m|mpp))(?![A-Za-z0-9_.]))");
     static const std::regex part(R"(\bset\s*\(\s*([A-Za-z0-9_]+)\s+"?([A-Za-z0-9_.+-]*\$\{[^\s")]*))", std::regex::icase), variable(R"(\$\{[^}]*\})");
     for (const auto& line : code)
         if (std::smatch m; search(line, m, part))
@@ -351,7 +351,7 @@ void BuildFiles::readGlobs(const std::string& rel, const std::vector<std::string
         const bool placed = p[0] != '$' && command.empty();
         p = std::regex_replace(p, var, "*");
         // Elsewhere "${dir}/*.*" is no sign of this file.
-        static const std::regex sources(R"([^/]*\.(c|cc|cpp|cxx|c\+\+|C|h|hpp|cu|mm|c\*|\[[^\]]*\][a-z+]*)$)");
+        static const std::regex sources(R"([^/]*\.(c|cc|cpp|cxx|c\+\+|C|CPP|h|hpp|cu|mm|ixx|cppm|cxxm|ccm|c\+\+m|mpp|c\*|\[[^\]]*\][a-z+]*)$)");
         if (placed || std::regex_search(p, sources)) globs_.push_back({p, recursive, rel + ":" + std::to_string(n + 1), *conditions[n], command});
     };
     static const std::regex project(R"(^\s*project\s*\()", std::regex::icase);
