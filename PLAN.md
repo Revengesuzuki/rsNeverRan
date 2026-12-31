@@ -54,7 +54,9 @@ What each version changed is in [CHANGELOG.md](CHANGELOG.md).
 
 0.6.8 is out (31 December), with the second half and what the second audit found. Each of its errors was shown by a failing test first, apart from the silent log of the Action, which was tried by hand with a compiler flag that breaks the build.
 
-0.6.9 brings what the third audit found, again with a failing test for each error. Two guards in `build_make.cpp` that no test had noticed have one now: a recipe line with nothing but a tab, and empty names in a list of headers.
+0.6.9 is out (31 December), with what the third audit found, again with a failing test for each error. Two guards in `build_make.cpp` that no test had noticed have one now: a recipe line with nothing but a tab, and empty names in a list of headers.
+
+0.6.10 corrects the Action, which built rsNeverRan in the directory of the project that calls it. CI on Linux and macOS puts a program named `cmake` there before it calls the Action, and the old `action.yml` fails with it. `rsneverran` itself starts CMake, CTest and Ninja by the full path in the CMake cache, and was not affected by such files when that was tried with three generators on Linux.
 
 The programs that make random input for the audits are in `tests/random`, each with its call in the first lines. They run on Linux, only by hand and not in CI. A new audit should take new seeds.
 

@@ -8,7 +8,7 @@ $ rsneverran record --build build --job linux -o linux.json
 recorded 3 tests, 1 of them in this build
 
 $ rsneverran report --source . linux.json
-rsNeverRan 0.6.9, 1 recorded build: linux
+rsNeverRan 0.6.10, 1 recorded build: linux
 
        3  tests in the source
        1  in at least one recorded build
@@ -95,7 +95,7 @@ jobs:
       # install Ninja and your libraries, then:
       - run: cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=${{ matrix.compiler }}
       - run: cmake --build build
-      - uses: Revengesuzuki/rsNeverRan@v0.6.9
+      - uses: Revengesuzuki/rsNeverRan@v0.6.10
         with:
           command: record
           job: ${{ matrix.compiler }}
@@ -112,7 +112,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: records
-      - uses: Revengesuzuki/rsNeverRan@v0.6.9
+      - uses: Revengesuzuki/rsNeverRan@v0.6.10
         with:
           command: report
           records: records/*/rsneverran.json

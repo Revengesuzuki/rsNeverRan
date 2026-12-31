@@ -29,6 +29,13 @@ runs:
     - name: Build rsNeverRan
       shell: bash
       run: |
+        # Not in the directory of the project, whose files are no business of this build.
+        # A compiler may still be named relative to it.
+        case "${CXX%% *}" in
+          /*|[A-Za-z]:*) ;;
+          */*) export CXX="$PWD/$CXX" ;;
+        esac
+        cd "$RUNNER_TEMP"
         tool="$RUNNER_TEMP/rsneverran"
         if [ ! -x "$tool/bin/rsneverran" ]; then
           # Visual Studio puts programs into a directory per configuration. Name one for both.

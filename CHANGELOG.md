@@ -1,5 +1,11 @@
 # Changes
 
+## 0.6.10 (31 December 2026)
+
+This version changes only the Action. If you use it, update to `v0.6.10`.
+
+- The Action built rsNeverRan from the directory of your project, and files in there could change that build or make it fail. It builds in the temporary directory of the runner now. The commands `record` and `report` still run in your project, so relative paths mean the same as before.
+
 ## 0.6.9 (31 December 2026)
 
 A third audit read all of the code again, and tried random projects with three generators, random CMake files, several records at once and allow files. Each of these errors has a test that failed before.
