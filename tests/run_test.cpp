@@ -69,6 +69,7 @@ TEST(Run, StartsNoProgramFromTheWorkingDirectory) {
     TempDir dir;
 #ifdef _WIN32
     const char* name = "rsnr-planted.exe";
+    _putenv("NoDefaultCurrentDirectoryInExePath=");  // or Windows does not do that
 #else
     const char* name = "rsnr-planted";
 #endif

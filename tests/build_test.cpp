@@ -1098,6 +1098,13 @@ TEST_P(OneGenerator, OverwritesNothingButItsOwnFiles) {
     EXPECT_EQ(readFile(dir.path() / "src/t.cpp"), before);
     EXPECT_EQ(readFile(dir.path() / "r.json"), record);
     for (int i = 0; i < 2; ++i) EXPECT_EQ(exit({"report", "--source", "src", "--json", "out.json", "r.json"}), 0);
+    // Other JSON files are somebody's work as well.
+    const std::string presets = "{\n  \"version\": 3\n}\n";
+    write("CMakePresets.json", presets);
+    EXPECT_EQ(exit({"record", "--build", "b", "-o", "src/CMakePresets.json"}), 2);
+    EXPECT_EQ(exit({"report", "--source", "src", "--json", "src/CMakePresets.json", "r.json"}), 2);
+    EXPECT_EQ(readFile(dir.path() / "src/CMakePresets.json"), presets);
+    EXPECT_EQ(exit({"record", "--build", "b", "-o", "out.json"}), 2) << "a report is no record";
 }
 
 // Programs that answer like Catch2 2.9.2, which does not understand a backslash, and like doctest.
