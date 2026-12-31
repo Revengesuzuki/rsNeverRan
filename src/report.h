@@ -9,8 +9,9 @@ namespace rsnr {
 
 // Why a test is in no recorded build.
 enum class Cause {
-    NoBuildFile, CommentedOut, NotAdded, NotBuilt, NotInCTest, NotLinked,  // findings
-    Skipped, ConditionFalse, OtherBuildSystem, CompiledOut, Off,          // listed, fail only with --strict (Off never)
+    NoBuildFile, CommentedOut, NotAdded, NotBuilt, NotInCTest, NotLinked,
+    Replaced, NoClass, NotSelected, NotRead,                               // of pytest. Up to here findings
+    Skipped, ConditionFalse, OtherBuildSystem, CompiledOut, LeftOut, Off,          // listed, fail only with --strict (Off never)
     Unclear,                                                     // could not be checked
 };
 bool isFinding(Cause c, bool strict);
@@ -39,6 +40,7 @@ struct Report {
     std::vector<LostCheck> lostChecks;
     std::vector<std::string> covered;               // the jobs with coverage
     bool strict = false;
+    std::string noun = "build";                     // what was recorded: build, run of pytest, or job for both
 
     std::size_t count(Cause c) const;
     std::size_t findings() const;

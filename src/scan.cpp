@@ -456,10 +456,10 @@ std::set<std::string> ignoredByGit(const fs::path& root) {
     return v;
 }
 
-bool holdsCxx(const fs::path& dir) {
+bool holdsOne(const fs::path& dir, const std::function<bool(const fs::path&)>& wanted) {
     std::error_code ec;
     for (fs::recursive_directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end; it.increment(ec))
-        if (cxxFile(it->path())) return true;
+        if (wanted(it->path())) return true;
     return false;
 }
 
@@ -518,6 +518,7 @@ const char* frameworkName(Framework f) {
         case Framework::Catch2: return "Catch2";
         case Framework::Doctest: return "doctest";
         case Framework::BoostTest: return "Boost.Test";
+        case Framework::Pytest: return "pytest";
         default: return "unknown framework";
     }
 }
@@ -576,8 +577,8 @@ std::size_t SourceTree::testCount(Framework f) const {
     return n;
 }
 
-SourceTree scanTree(const fs::path& root, const ScanOptions& options) {
-    SourceTree tree;
+std::vector<std::string> walkTree(const fs::path& root, const ScanOptions& options, const std::function<bool(const fs::path&)>& wanted, const std::function<void(const fs::path&, const std::string&)>& take) {
+    std::vector<std::string> skippedDirs;
     std::set<std::string> drop(options.exclude.begin(), options.exclude.end());
     const std::set<std::string> keep(options.include.begin(), options.include.end());
     std::set<std::string> modules;
@@ -596,23 +597,31 @@ SourceTree scanTree(const fs::path& root, const ScanOptions& options) {
         if (it->is_directory()) {
             const auto name = it->path().filename().string();
             const bool foreign = inSkipped || (options.guessVendored && (modules.count(rel) || (vendoredName(name) && !ownTestsInFrameworkDir(it->path()))));
-            if (name == ".git" || it->path() == options.skip || fs::exists(it->path() / "CMakeCache.txt")) it.disable_recursion_pending();
+            if (name == ".git" || it->path() == options.skip || fs::exists(it->path() / "CMakeCache.txt") || (options.leave && options.leave(it->path()))) it.disable_recursion_pending();
             else if ((foreign || ignored.count(rel)) && !keep.count(rel) && !drop.count(rel) && std::any_of(keep.begin(), keep.end(), [&](const std::string& k) { return startsWith(k, rel + "/"); })) partly.insert(rel);
             else if (ignored.count(rel) && !keep.count(rel) && !drop.count(rel) && !foreign) {
-                if (holdsCxx(it->path())) tree.skippedDirs.push_back(rel);
+                if (holdsOne(it->path(), wanted)) skippedDirs.push_back(rel);
                 it.disable_recursion_pending();
             } else if (drop.count(rel) || (foreign && !keep.count(rel))) {
-                tree.skippedDirs.push_back(rel);
+                skippedDirs.push_back(rel);
                 it.disable_recursion_pending();
             }
             continue;
         }
-        if (inSkipped || !it->is_regular_file() || !cxxFile(it->path())) continue;
-        const std::string text = readFile(it->path());
+        if (!inSkipped && it->is_regular_file() && wanted(it->path())) take(it->path(), rel);
+    }
+    std::sort(skippedDirs.begin(), skippedDirs.end());
+    return skippedDirs;
+}
+
+SourceTree scanTree(const fs::path& root, const ScanOptions& options) {
+    SourceTree tree;
+    tree.skippedDirs = walkTree(root, options, cxxFile, [&](const fs::path& p, const std::string& rel) {
+        const std::string text = readFile(p);
         ScannedFile f = scanText(rel, text);
         if (!f.tests.empty()) f.hash = textHash(text);
         tree.files.emplace(rel, std::move(f));
-    }
+    });
 
     for (const auto& [name, f] : tree.files)
         for (const auto& inc : f.includes)
@@ -643,7 +652,6 @@ SourceTree scanTree(const fs::path& root, const ScanOptions& options) {
             else t.framework = !own && t.literalName && startsWith(t.tags, "[") ? Framework::Catch2 : Framework::Unknown;
         }
     }
-    std::sort(tree.skippedDirs.begin(), tree.skippedDirs.end());
     return tree;
 }
 

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include <functional>
 #include <map>
 #include <set>
 #include <string>
@@ -10,7 +11,7 @@
 
 namespace rsnr {
 
-enum class Framework { GoogleTest, Catch2, Doctest, BoostTest, Unknown };
+enum class Framework { GoogleTest, Catch2, Doctest, BoostTest, Pytest, Unknown };
 const char* frameworkName(Framework f);
 bool supported(Framework f);
 
@@ -58,6 +59,7 @@ struct ScanOptions {
     std::vector<std::string> include;  // keep these even if they look vendored
     fs::path skip;                     // a build directory inside the source tree
     bool guessVendored = true;         // leave out third_party and the like, submodules and what Git ignores
+    std::function<bool(const fs::path&)> leave;  // directories that nobody has to be told about
 };
 
 struct SourceTree {
@@ -73,5 +75,8 @@ std::vector<std::string> includersOf(const SourceTree& tree, const std::string& 
 bool wildcardMatch(std::string_view pattern, std::string_view text);  // * and ?
 
 SourceTree scanTree(const fs::path& root, const ScanOptions& options);
+
+// Calls take() with every wanted file and its path relative to the root. Gives back the directories it skipped.
+std::vector<std::string> walkTree(const fs::path& root, const ScanOptions& options, const std::function<bool(const fs::path&)>& wanted, const std::function<void(const fs::path&, const std::string&)>& take);
 
 }  // namespace rsnr

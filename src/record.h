@@ -20,6 +20,13 @@ enum class State {
     Unclear,      // we cannot tell
     NotBuilt,     // its target exists but was not built
     NotCompiled,  // no target of this build reads the file
+    // Only of pytest:
+    Replaced,     // a later definition has the same name
+    NoClass,      // in a class that pytest does not collect
+    NotSelected,  // the results have other tests of the file, but not this one
+    NotRead,      // the results have no test of the file
+    LeftOut,      // the same, and the settings of pytest say why
+    OtherName,    // no test for pytest: the name of the file is none that it collects, or every child class replaces it
 };
 const char* stateId(State s);
 State stateFromId(const std::string& id);  // throws CannotCheck
@@ -41,6 +48,8 @@ struct CheckedLines {
 struct Record {
     std::string job;
     std::string system;
+    bool build = true;    // of a CMake build
+    bool pytest = false;  // of runs of pytest
     bool usesCTest = false;
     bool hasLog = false;  // of a run of the tests
     std::vector<std::string> notes;
@@ -66,11 +75,14 @@ struct RecordOptions {
     std::vector<std::string> ctestArgs;
     std::vector<fs::path> logs;        // more logs of CTest than the one in the build directory
     std::vector<std::string> gcov;     // the program that reads the coverage. Empty: the one of the compiler
+    std::vector<fs::path> pytest;      // files of pytest --junitxml
+    std::string pytestRoot;            // the directory their names are relative to, below the source. Empty: work it out
     std::chrono::seconds listTimeout{60};
     ScanOptions scan;
 };
 
 // Throws CannotCheck if the build is unfinished or not a CMake build with Ninja, Makefiles or Visual Studio.
+// Without a build, only the results of pytest are recorded.
 Record makeRecord(RecordOptions options);
 
 // Exposed for tests.

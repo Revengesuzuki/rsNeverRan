@@ -14,6 +14,7 @@
 #include "buildfiles.h"
 #include "buildsystem.h"
 #include "coverage.h"
+#include "pytest.h"
 #include "results.h"
 #include "version.h"
 
@@ -77,6 +78,21 @@ std::string cacheValue(const std::string& cache, const std::string& key) {
         if (startsWith(l, key + ":"))
             if (auto e = l.find('='); e != l.npos) return l.substr(e + 1);
     return "";
+}
+
+// Writes the directories of --exclude and --include as scanTree() spells them.
+void nameInSource(const fs::path& source, ScanOptions& scan, std::vector<std::string>& notes) {
+    for (auto* dirs : {&scan.exclude, &scan.include})
+        for (auto& dir : *dirs) {
+#ifdef _WIN32
+            const bool exact = false;  // it may be written in another case
+#else
+            const bool exact = fs::path(dir).is_relative();
+#endif
+            std::error_code ec;
+            if (!fs::is_directory(source / dir, ec) || (!exact && relativeInside(source / dir, source).empty())) notes.push_back((dirs == &scan.exclude ? "--exclude " : "--include ") + dir + " names no directory in " + source.string() + ", so it changes nothing");
+            else if (!exact) dir = relativeInside(source / dir, source);
+        }
 }
 
 std::string unescapeXml(std::string s) {
@@ -232,11 +248,14 @@ class Recorder {
 public:
     explicit Recorder(RecordOptions o) : opt_(std::move(o)) {}
 
+    const fs::path& source() const { return source_; }
+    const ScanOptions& scan() const { return opt_.scan; }
+
     Record go() {
         openBuild();
         builder_->requireFinished({});
         opt_.scan.skip = build_;
-        for (auto* dirs : {&opt_.scan.exclude, &opt_.scan.include}) for (auto& d : *dirs) nameInSource(d, dirs == &opt_.scan.exclude ? "--exclude " : "--include ");
+        nameInSource(source_, opt_.scan, notes_);
         tree_ = scanTree(source_, opt_.scan);
         readGraph();
         readCTest();
@@ -290,18 +309,6 @@ private:
         ctestProgram_ = cacheValue(cache, "CMAKE_CTEST_COMMAND");
         if (ctestProgram_.empty()) ctestProgram_ = (fs::path(cmake).parent_path() / "ctest").string();
         system_ = systemName();
-    }
-
-    // As scanTree() spells it.
-    void nameInSource(std::string& dir, const std::string& option) {
-#ifdef _WIN32
-        const bool exact = false;  // it may be written in another case
-#else
-        const bool exact = fs::path(dir).is_relative();
-#endif
-        std::error_code ec;
-        if (!fs::is_directory(source_ / dir, ec) || (!exact && relativeInside(source_ / dir, source_).empty())) notes_.push_back(option + dir + " names no directory in " + source_.string() + ", so it changes nothing");
-        else if (!exact) dir = relativeInside(source_ / dir, source_);
     }
 
     void readGraph() {
@@ -1795,7 +1802,8 @@ private:
 
 const std::pair<State, const char*> kStates[] = {
     {State::Runs, "runs"}, {State::Skipped, "skipped"}, {State::Off, "off"}, {State::NotInCTest, "not-in-ctest"}, {State::NotLinked, "not-linked"},
-    {State::CompiledOut, "compiled-out"}, {State::Unclear, "unclear"}, {State::NotBuilt, "not-built"}, {State::NotCompiled, "not-compiled"}};
+    {State::CompiledOut, "compiled-out"}, {State::Unclear, "unclear"}, {State::NotBuilt, "not-built"}, {State::NotCompiled, "not-compiled"},
+    {State::Replaced, "replaced"}, {State::NoClass, "class-not-collected"}, {State::NotSelected, "not-selected"}, {State::NotRead, "not-read"}, {State::LeftOut, "left-out"}, {State::OtherName, "other-name"}};
 
 }  // namespace
 
@@ -1842,7 +1850,26 @@ bool samePath(const std::string& sourceFile, const std::string& listedFile) {
     return l == s || endsWith(l, "/" + s) || (!l.empty() && l[0] != '/' && endsWith(s, "/" + l));
 }
 
-Record makeRecord(RecordOptions options) { return Recorder(std::move(options)).go(); }
+Record makeRecord(RecordOptions options) {
+    Record r;
+    fs::path source;
+    if (options.build.empty()) {
+        std::error_code ec;
+        source = fs::canonical(options.source.empty() ? fs::path(".") : options.source, ec);
+        if (ec) throw CannotCheck("no source directory at " + options.source.string());
+        nameInSource(source, options.scan, r.notes);
+        r.build = false;
+        r.job = options.job;
+        r.system = systemName();
+    } else {
+        Recorder recorder(options);
+        r = recorder.go();
+        source = recorder.source();
+        options.scan = recorder.scan();
+    }
+    if (!options.pytest.empty()) recordPytest(source, options, r);
+    return r;
+}
 
 Json Record::toJson() const {
     Json j = Json::object();
@@ -1850,6 +1877,8 @@ Json Record::toJson() const {
     j.set("tool", std::string("rsNeverRan ") + kVersion);
     j.set("job", job);
     j.set("system", system);
+    j.set("build", build);
+    j.set("pytest", pytest);
     j.set("ctest", usesCTest);
     j.set("log", hasLog);
     if (hasCoverage) {
@@ -1897,6 +1926,8 @@ Record Record::fromJson(const Json& j, const std::string& where) {
     Record r;
     r.job = j["job"].string();
     r.system = j["system"].string();
+    r.build = j["build"].boolean(true);  // 2.0.0 does not say it
+    r.pytest = j["pytest"].boolean();
     r.usesCTest = j["ctest"].boolean();
     r.hasLog = j["log"].boolean();
     r.hasCoverage = j["checks"].isObject();
@@ -1923,7 +1954,7 @@ Record Record::fromJson(const Json& j, const std::string& where) {
         t.name = x["name"].string();
         t.state = stateFromId(x["state"].string());
         t.evidence = x["evidence"].string();
-        for (auto f : {Framework::GoogleTest, Framework::Catch2, Framework::Doctest, Framework::BoostTest}) if (x["framework"].string() == frameworkName(f)) t.framework = f;
+        for (auto f : {Framework::GoogleTest, Framework::Catch2, Framework::Doctest, Framework::BoostTest, Framework::Pytest}) if (x["framework"].string() == frameworkName(f)) t.framework = f;
         r.tests.push_back(std::move(t));
     }
     return r;
