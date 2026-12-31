@@ -8,7 +8,7 @@ $ rsneverran record --build build --job linux -o linux.json
 recorded 3 tests, 1 of them in this build
 
 $ rsneverran report --source . linux.json
-rsNeverRan 1.0.0, 1 recorded build: linux
+rsNeverRan 2.0.0, 1 recorded build: linux
 
        3  tests in the source
        1  in at least one recorded build
@@ -71,7 +71,7 @@ $ rsneverran record --build build --job linux -o linux.json
 recorded 3 tests, 2 of them in this build. 1 more skipped itself when CTest ran them
 
 $ rsneverran report --source . --all linux.json
-rsNeverRan 1.0.0, 1 recorded build: linux
+rsNeverRan 2.0.0, 1 recorded build: linux
 
        3  tests in the source
        2  in at least one recorded build
@@ -86,6 +86,40 @@ No failure; 1 test not in any recorded build for the reasons above.
 ```
 
 One job in which the test comes to its end is enough. With `--strict` such a test fails the run, and `--allow` accepts it with a reason. This works with GoogleTest, with `SKIP()` of Catch2, and with a precondition of Boost.Test if the program is started with `--log_level=test_suite` or more. doctest has nothing like it. CTest keeps only the log of its last run. If you start it several times, copy the log in between and add the copies with `--log FILE`. Without a log every test that CTest starts counts, as before.
+
+## Checks that no run reached
+
+A test can run and pass without checking anything. The loop around its `EXPECT_EQ` had nothing to go through, an `if` was false on every CI machine, or a `return` came first. Build your tests with `--coverage` in one or more jobs, and rsNeverRan names those lines:
+
+```console
+$ cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS=--coverage
+$ cmake --build build && ctest --test-dir build
+100% tests passed, 0 tests failed out of 2
+
+$ rsneverran record --build build --job linux -o linux.json
+recorded 2 tests, 2 of them in this build
+in the tests that ran, 2 of 3 lines with a check were never reached
+
+$ rsneverran report --source . --all linux.json
+rsNeverRan 2.0.0, 1 recorded build: linux
+
+       2  tests in the source
+       2  in at least one recorded build
+       3  lines with a check, in tests that ran with coverage
+       2  Checks that no run with coverage reached, although their test ran (not a failure)
+
+Checks that no run with coverage reached, although their test ran
+  tests/order_test.cpp  Order.EveryPriceIsPositive
+      line 6  EXPECT_GT(price, 0)
+  tests/order_test.cpp  Order.KnowsTheMonths
+      line 13  EXPECT_EQ(month("de_DE"), "Mai")
+
+Every test is in a recorded build.
+```
+
+A coverage report counts these lines among thousands of others. Here you get only the checks, only in tests that ran, and only those that none of your jobs reached. One job is enough to take a line off the list. With `--strict` they fail the run, and a line in the file for `--allow` accepts all of a test.
+
+This works with GCC and Clang, whose data `gcov` or `llvm-cov` reads. `record` takes the one that belongs to the compiler of the build. If it does not find it, name it with `--gcov`. `EXPECT_` and `ASSERT_`, `CHECK` and `REQUIRE` and the ones of Boost.Test count, also macros of your own with such a name. `FAIL()` and `EXPECT_TRUE(false)` do not, because they stand where nothing should come.
 
 ## One record per CI job
 
@@ -107,7 +141,7 @@ If your tests need a display, start `record` as you start them, for example with
 
 ### What it starts and what it changes
 
-`record` starts your test programs and CTest, both only to list tests. It also starts Ninja if the build uses it, always with `-n`, `git ls-files`, and CMake if the build has a `file(GLOB ... CONFIGURE_DEPENDS)` to check. `report` starts nothing. Neither of them connects to a network.
+`record` starts your test programs and CTest, both only to list tests. It also starts Ninja if the build uses it, always with `-n`, `git ls-files`, CMake if the build has a `file(GLOB ... CONFIGURE_DEPENDS)` to check, and `gcov` or `llvm-cov`, which only reads, if there is coverage. `report` starts nothing. Neither of them connects to a network.
 
 The only file that stays is the one you name with `-o` or `--json`. An existing file is replaced only if rsNeverRan wrote it. Everything else goes into a temporary directory that is removed at the end, also the coverage data that programs built with `--coverage` or `-fprofile-instr-generate` write when they list their tests. CTest empties its `LastTest.log` even for a list, so `record` moves that log aside and back again. Two things are not in its hands: what the code of your test programs does before their `main()`, and the note that CMake leaves in the build directory when a `CONFIGURE_DEPENDS` pattern matches a new file.
 
@@ -132,7 +166,7 @@ jobs:
       - run: cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=${{ matrix.compiler }}
       - run: cmake --build build
       - run: ctest --test-dir build --output-on-failure
-      - uses: Revengesuzuki/rsNeverRan@v1.0.0
+      - uses: Revengesuzuki/rsNeverRan@v2.0.0
         with:
           command: record
           job: ${{ matrix.compiler }}
@@ -149,7 +183,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: records
-      - uses: Revengesuzuki/rsNeverRan@v1.0.0
+      - uses: Revengesuzuki/rsNeverRan@v2.0.0
         with:
           command: report
           records: records/*/rsneverran.json
@@ -172,6 +206,7 @@ The report prints one GitHub annotation per file and writes a table to the job s
 | Only a file rsNeverRan does not interpret names it, such as a Makefile, a Jamfile or a Bazel `BUILD` file | with `--strict` |
 | `#if` removed the test in every recorded build | with `--strict` |
 | The test skipped itself every time that CTest ran it | with `--strict` |
+| The test ran, but a check in it was never reached | with `--strict` |
 | `DISABLED_`, a hidden tag, or `DISABLED` in CTest | no |
 
 A test that is only listed appears in the report, but the exit code stays 0. Exit code 2 means something could not be checked: an unfinished build, a binary that would not list its tests, a record from another commit, a build with none of the tests in it, or a project that calls `enable_testing()` and then registers no test. It never counts as a pass.
@@ -234,6 +269,16 @@ In doubt a test counts as run. That is so
 - if the program was built again after the last run of CTest. There is a note then.
 
 A test that does part of its work before it skips itself is listed too.
+
+### Checks that no run reached
+
+- Only lines are counted. `if (x) EXPECT_TRUE(y);` in one line counts as reached when the `if` is, and so does a test in a single line.
+- Checks outside of a test, in a helper function or a fixture, are not looked at.
+- The compiler makes no code for some lines, such as those in a lambda that nobody calls or in a template that nothing uses. They are not listed.
+- GCC 13 and later count the end of a loop at the last line in it. If that is a check without braces around it, as in `for (int x : list) EXPECT_GT(x, 0);` on two lines, it counts as reached. With braces it does not.
+- Optimized code and the data of Clang call some lines reached that were not. Build with `-O0` for the fullest list. The other way round, a line that was reached and is listed all the same, did not come up in the trials.
+- What a test does in another process, as in `EXPECT_DEATH`, is left out. A program that crashes or is killed writes no coverage.
+- The data add up over all runs since the last build. Visual C++ has none that `gcov` could read.
 
 ### Finding the cause
 
