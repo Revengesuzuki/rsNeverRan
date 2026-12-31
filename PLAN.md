@@ -120,6 +120,16 @@ It is written now. `python.cpp` reads the source, `pytest.cpp` the settings and 
 
 17 projects of other people were tried, see the README. The names stay out of this repository.
 
+The gate for 3.0.0, so far: 3,460 random Python projects with seeds between 3,000,000 and 3,011,500, the other programs in `tests/random` with seeds from 3,000,000 to 3,003,000, and CI on Linux, macOS and Windows for 8b565f9. The first reading of the new files found that a chain of `import *` between files of the same name, or a class with many ways to its bases, could take forever, and that an import was followed by the last part of its name only. Both have a test now.
+
+Still to do:
+
+- Read all of the code twice, one time after the other, without finding anything. `python.cpp`, `pytest.cpp` and `python_tests.cpp` were read once, the older files not since 2.0.0. New seeds start at 3,020,000.
+- CI on all systems once more for the last commit.
+- The commands of the README in an empty directory, apart from `git clone`.
+- In rsNeverRan-example the workflow uses `@python`. After the release it has to be `@v3.0.0`.
+- Before the release, the date in the CHANGELOG.
+
 Main versions come one after the other, 1.0.0, 2.0.0 and 3.0.0, and each brings one large new feature that somebody who uses the program notices. Corrections, audits and documentation only raise the small numbers. Before each main version:
 
 - One complete audit of the code with the new feature finds nothing, with new seeds for `tests/random`.

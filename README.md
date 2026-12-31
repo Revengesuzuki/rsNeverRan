@@ -345,7 +345,7 @@ A test that does part of its work before it skips itself is listed too.
 
 - Only functions that are written in a `.py` file count. Tests that a plugin, a loop or `type()` makes, doctests and the cases of `runTest()` are in the results and not in the source. `record` says how many there are.
 - If the same name stands in an `if` and its `else`, the results do not say which of the two ran, so both count as run. The same is true if a file imports a test under a condition.
-- An import is followed by the name of the module and not by its path. If two modules have the same name, a test in one of them can count as run because of the other.
+- Where Python would look for a module is not known. If two files fit an import equally well, a test in one of them can count as run because of the other.
 - If pytest stops early, because of `-x`, a crash or a timeout, the tests after that are reported. If it could not import a file and ran nothing at all, `record` refuses the results.
 - Options on the command line of pytest, such as `-c` or `-o`, are not in the results. If they change what pytest collects, the cause can be wrong. Whether a test ran does not depend on it.
 - A test function in a file whose name pytest does not collect is no test. If the file stands next to test files and nothing imports it, there is a note.
