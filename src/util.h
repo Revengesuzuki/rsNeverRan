@@ -56,6 +56,7 @@ std::string readFile(const fs::path& p);              // throws CannotCheck
 void writeFile(const fs::path& p, const std::string& text);
 std::vector<std::string> splitLines(std::string_view text);
 std::string trim(std::string_view s);
+std::string_view withoutByteOrderMark(std::string_view text);
 // One line of text from elsewhere, without control characters and commands for GitHub's log.
 std::string printable(std::string_view s);
 bool startsWith(std::string_view s, std::string_view p);

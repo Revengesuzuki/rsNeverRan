@@ -64,9 +64,7 @@ Reach findReach(const BuildFiles& build, const SourceTree& tree, const std::stri
 std::vector<Allow> readAllowFile(const fs::path& p) {
     std::vector<Allow> v;
     int n = 0;
-    std::string text = readFile(p);
-    if (startsWith(text, "\xEF\xBB\xBF")) text.erase(0, 3);
-    for (const auto& l : splitLines(text)) {
+    for (const auto& l : splitLines(withoutByteOrderMark(readFile(p)))) {
         ++n;
         std::string t = trim(l);
         std::replace(t.begin(), t.end(), '\t', ' ');

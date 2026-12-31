@@ -230,6 +230,12 @@ public:
         readGraph();
         readCTest();
         for (auto& b : binaries_) list(b);
+        for (const auto& d : opt_.direct) {
+            std::string all;
+            int n = 0;
+            for (const auto& b : binaries_) if (isDirect(d, b)) { ++n; all += " " + b.path; }
+            if (n > 1) notes_.push_back("--direct " + d + " names several programs:" + all + ". If CI does not start all of them, name one with its path");
+        }
 
         Record r;
         r.job = opt_.job;
@@ -585,6 +591,12 @@ private:
         return run(argv, cwd, opt_.listTimeout, env, withErrors, std::size_t{1} << 28);
     }
 
+    // --direct NAME works with and without .exe.
+    static bool isDirect(const std::string& d, const Binary& b) {
+        const fs::path p(b.path);
+        return slashes(d) == b.path || d == p.filename().string() || (p.extension() == ".exe" && d == p.stem().string());
+    }
+
     void list(Binary& b) {
         std::vector<std::pair<const CTestEntry*, std::size_t>> starts;
         std::deque<CTestEntry> found;
@@ -605,11 +617,7 @@ private:
             return;
         }
 
-        // --direct NAME works with and without .exe.
-        const bool direct = std::any_of(opt_.direct.begin(), opt_.direct.end(), [&](const std::string& d) {
-            const fs::path p(b.path);
-            return slashes(d) == b.path || d == p.filename().string() || (p.extension() == ".exe" && d == p.stem().string());
-        });
+        const bool direct = std::any_of(opt_.direct.begin(), opt_.direct.end(), [&](const std::string& d) { return isDirect(d, b); });
         if (starts.empty() && !direct && usesTesting()) b.step = stepOf(b.path);
         if (direct || (ctest_.empty() && !usesTesting())) {
             for (auto& t : b.tests) t.inCTest = true;
@@ -738,7 +746,8 @@ private:
         };
         for (const auto& [c, at] : starts) {
             const GtestOptions g = b.gtest ? gtestOptions(c, at) : GtestOptions{};
-            const std::vector<std::string> rest = b.gtest ? g.rest : std::vector<std::string>(c->command.begin() + static_cast<std::ptrdiff_t>(at) + 1, c->command.end());
+            std::vector<std::string> rest = b.gtest ? g.rest : std::vector<std::string>(c->command.begin() + static_cast<std::ptrdiff_t>(at) + 1, c->command.end());
+            if (b.catch2) rest = oneByOne(rest);
             // Asked for help or for a list, no program runs a test.
             if (std::any_of(rest.begin(), rest.end(), [&](const std::string& a) {
                     return startsWith(a, "--list-") || startsWith(a, "--list_") || a == "--help" || (!b.gtest && a == "-?") || (b.catch2 && a == "-h") ||
@@ -1145,19 +1154,30 @@ private:
         if (b.tests.empty()) notes_.push_back(b.path + " lists no tests at all");
     }
 
+    // Catch2 reads -sr as -s -r.
+    static std::vector<std::string> oneByOne(const std::vector<std::string>& args) {
+        std::vector<std::string> v;
+        for (const auto& a : args) {
+            if (a.size() > 2 && a[0] == '-' && a[1] != '-' && a.find_first_of(" :=") == a.npos) for (const char c : a.substr(1)) v.push_back({'-', c});
+            else v.push_back(a);
+        }
+        return v;
+    }
+
     // The test specs in a Catch2 command line, without options and their values.
     static std::vector<std::string> catchSpec(const std::vector<std::string>& args) {
         static const std::set<std::string> takesValue{"-o", "--out", "-r", "--reporter", "-n", "--name", "-x", "--abortx", "-w", "--warn", "-d", "--durations",
                                                       "-D", "--min-duration", "-f", "--input-file", "-c", "--section", "-v", "--verbosity", "--order", "--rng-seed",
                                                       "--colour-mode", "--use-colour", "--wait-for-keypress", "--shard-count", "--shard-index", "--benchmark-samples",
-                                                      "--benchmark-resamples", "--benchmark-confidence-interval", "--benchmark-warmup-time"};
+                                                      "--benchmark-resamples", "--benchmark-confidence-interval", "--benchmark-warmup-time",
+                                                      "-g", "--generator-index", "-p", "--path-filter", "--premature-exit-guard-file"};
         // The list has only the tests of its shard. Without a fixed order that is a matter of chance since version 3.9.
         std::vector<std::string> spec, shard, fromFile;  // the last: --input-file, a file with specs
         bool sharded = false, fixed = false;
         bool namesAsTags = false;  // adds the tag [#file] to each test, which the spec may ask for
         for (std::size_t i = 0; i < args.size(); ++i) {
             const bool value = takesValue.count(args[i]) && i + 1 < args.size();
-            const std::string key = args[i].substr(0, args[i].find('=')), given = value ? args[i + 1] : args[i].substr(std::min(args[i].size(), key.size() + 1));
+            const std::string key = args[i].substr(0, args[i].find_first_of(" :=")), given = value ? args[i + 1] : args[i].substr(std::min(args[i].size(), key.size() + 1));
             sharded |= startsWith(key, "--shard-");
             fixed |= (key == "--order" && !startsWith(given, "rand")) || (key == "--rng-seed" && !given.empty() && std::isdigit(static_cast<unsigned char>(given[0])));
             if (startsWith(key, "--shard-") || key == "--order" || key == "--rng-seed") {
@@ -1355,7 +1375,7 @@ private:
         bool undecided = false;
         for (auto& b : binaries_) {
             for (auto& l : b.tests) {
-                if (!sameTest(t, l)) continue;
+                if (!sameTest(t, l, b)) continue;
                 l.inSource = true;
                 if (l.off) set(State::Off, "switched off in " + b.path);
                 else if (l.inCTest) set(State::Runs, b.path);
@@ -1375,7 +1395,7 @@ private:
         if (!t.guard.empty())
             for (const auto& b : binaries_)
                 for (const auto& l : b.tests)
-                    if (l.line > 0 && samePath(t.file, l.file) && plainGtestName(l.name) == plainGtestName(t.fullName())) {
+                    if (l.line > 0 && isFile(t.file, l.file) && plainGtestName(l.name) == plainGtestName(t.fullName())) {
                         set(State::CompiledOut, "line " + t.guard + "; the build has the one at line " + std::to_string(l.line));
                         return r;
                     }
@@ -1405,6 +1425,24 @@ private:
         else if (t.framework == Framework::Doctest && t.literalName) set(State::CompiledOut, t.needsInstance() ? "a template that nothing instantiates" : "the object does not have it, probably because of DOCTEST_CONFIG_DISABLE");
         else set(State::Unclear, t.literalName ? "file compiled, test not found in the object" : "test name is built by a macro");
         return r;
+    }
+
+    // Does an object of this file go into the program? In doubt, yes.
+    bool mayHold(const Binary& b, const std::string& file) const {
+        bool known = false;
+        if (const auto objects = byFile_.find(file); objects != byFile_.end())
+            for (const auto& o : objects->second)
+                if (const auto held = holders_.find(o); held != holders_.end()) {
+                    if (std::find(held->second.begin(), held->second.end(), b.path) != held->second.end()) return true;
+                    known = true;
+                }
+        return !known;
+    }
+
+    // Is this the file that a program names? The path of one may be the end of that of another.
+    bool isFile(const std::string& file, const std::string& listed) {
+        const std::string there = insideTree(slashes(listed));
+        return compiled_.count(there) ? there == file : samePath(file, listed);
     }
 
     // Every file that includes this one, directly or through others.
@@ -1474,20 +1512,20 @@ private:
         return std::any_of(all.begin(), all.end(), [&](const SourceTest& u) { return l.line >= u.line && l.line <= u.endLine && sameName(u, listed); });
     }
 
-    bool sameTest(const SourceTest& t, const Listed& l) {
+    bool sameTest(const SourceTest& t, const Listed& l, const Binary& b) {
         const bool g = t.framework == Framework::GoogleTest;
         const std::string listed = g ? plainGtestName(l.name) : l.name;
         if (!l.file.empty() && l.line > 0) {
             const bool here = l.line >= t.line && l.line <= t.endLine;
-            if (here && samePath(t.file, l.file)) return !isOfNeighbour(t, l, listed);
+            if (here && isFile(t.file, l.file)) return !isOfNeighbour(t, l, listed);
             // Letters outside ASCII reach the list in another encoding, or as question marks.
-            if (here && samePath(asciiOnly(t.file), asciiOnly(l.file)) && asciiOnly(listed) == asciiOnly(g ? t.fullName() : t.name)) return true;
+            if (here && !compiled_.count(insideTree(slashes(l.file))) && samePath(asciiOnly(t.file), asciiOnly(l.file)) && asciiOnly(listed) == asciiOnly(g ? t.fullName() : t.name)) return true;
             // doctest reports the line, and the file, that instantiates a template.
-            if (t.framework == Framework::Doctest && t.needsInstance()) return startsWith(listed, t.name + "<") || startsWith(listed, "  " + t.name + "<");
+            if (t.framework == Framework::Doctest && t.needsInstance()) return (startsWith(listed, t.name + "<") || startsWith(listed, "  " + t.name + "<")) && mayHold(b, t.file);
             // Older GoogleTest reports the INSTANTIATE line for TEST_P.
-            return g && t.parametrised() && listed == t.fullName();
+            return g && t.parametrised() && listed == t.fullName() && mayHold(b, t.file);
         }
-        return (g || !namesakePointsAt(l, t)) && sameName(t, listed);
+        return (g || !namesakePointsAt(l, t)) && sameName(t, listed) && mayHold(b, t.file);
     }
 
     bool inObject(const SourceTest& t, const std::string& object) {

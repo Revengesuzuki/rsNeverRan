@@ -191,10 +191,12 @@ std::vector<Added> addedDirectories(const std::vector<std::string>& code) {
 }
 
 // The same lines with spaces in place of CMake's comments, also of those in #[[ brackets ]].
-std::vector<std::string> withoutComments(std::vector<std::string> lines) {
+// inText: which lines begin inside a "string" or a [[ bracket ]].
+std::vector<std::string> withoutComments(std::vector<std::string> lines, std::vector<bool>* inText = nullptr) {
     std::string end;  // of the bracket we are in, "]==]"
     bool comment = false, quoted = false;
     for (auto& line : lines) {
+        if (inText) inText->push_back(quoted || !end.empty());
         for (std::size_t i = 0; i < line.size(); ++i) {
             if (!end.empty()) {
                 const std::size_t stop = std::min(line.find(end, i), line.size()), next = std::min(stop + end.size(), line.size());
@@ -294,19 +296,21 @@ void BuildFiles::read(const std::string& rel, const std::string& text, bool cmak
     const bool hash = !endsWith(rel, ".vcxproj");
     const auto none = std::make_shared<const std::string>();
     std::vector<Shared> conditions;
-    const std::vector<std::string> lines = splitLines(text);
-    std::vector<std::string> code = cmake ? withoutComments(lines) : lines;
+    const std::vector<std::string> lines = splitLines(withoutByteOrderMark(text));
+    std::vector<bool> inText;
+    std::vector<std::string> code = cmake ? withoutComments(lines, &inText) : lines;
     std::vector<Shared> at;  // the condition around each line
     int number = 0;
     CallTracker calls;
     for (const auto& line : lines) {
+        const bool newCommand = cmake && !inText[static_cast<std::size_t>(number)];
         const std::string& bare = code[static_cast<std::size_t>(number++)];
         const auto shown = std::make_shared<const std::string>(trim(line.substr(0, 1000)));
         const std::size_t comment = hash && !cmake ? commentStart(line) : line.npos;
         auto isComment = [&](std::size_t i) { return i > comment || bare[i] != line[i]; };
-        if (cmake) {
+        if (newCommand) {
             std::string t = trim(bare);
-            const auto word = lower(t.substr(0, t.find_first_of(" (")));
+            const auto word = lower(t.substr(0, t.find_first_of(" \t(")));
             t.resize(std::min<std::size_t>(t.size(), 500));
             if (word == "if") conditions.push_back(std::make_shared<const std::string>(t));
             else if (word == "elseif" && !conditions.empty()) conditions.back() = std::make_shared<const std::string>(t);

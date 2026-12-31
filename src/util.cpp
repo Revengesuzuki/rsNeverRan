@@ -57,6 +57,8 @@ std::vector<std::string> splitLines(std::string_view text) {
     return v;
 }
 
+std::string_view withoutByteOrderMark(std::string_view text) { return text.substr(startsWith(text, "\xEF\xBB\xBF") ? 3 : 0); }
+
 std::string trim(std::string_view s) {
     while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.remove_prefix(1);
     while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.remove_suffix(1);
