@@ -13,7 +13,7 @@ Only corrections, most of them for Python tests.
 - Several statements in one line are read, as in `class TestA(Base): __test__ = False` and `import a; import b`. So are `from .import a`, `A.__test__ = B.__test__ = False` and a later `__test__ = True`.
 - The report says so if a class takes `__test__ = False` from a base, or has its `__init__()` from `@dataclass` or `attrs`. Until now it gave a general reason.
 - CTest entries that give Catch2 names and a file of names (`-f`) keep their order, which decides what it selects.
-- C++ files in UTF-16 are read. They were left out without a word.
+- C++ files in UTF-16 are read if they begin with a byte order mark. They were left out without a word.
 - Two versions of the Action in one job no longer share the program of the first one.
 
 ## 3.0.0 (1 January 2027)
