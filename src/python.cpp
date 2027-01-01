@@ -2,6 +2,7 @@
 #include "python.h"
 
 #include <cctype>
+#include <set>
 #include <utility>
 
 #include "util.h"
@@ -11,21 +12,22 @@ namespace {
 
 bool nameChar(char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || static_cast<unsigned char>(c) >= 0x80; }
 
-// Splits a file into its logical lines, without comments and with "" in place of every string.
+// Splits a file into its statements, without comments and with "" in place of every string.
 class PythonLines {
 public:
     explicit PythonLines(std::string_view s) : s_(s) {}
 
-    int indent = 0, line = 0;  // where the line begins
+    int indent = 0, line = 0;  // where the statement begins
     std::string text;
-    std::vector<int> lines;    // the line of each character of the text
 
     bool next() {
         while (i_ < s_.size()) {
             text.clear();
-            lines.clear();
-            indent = 0;
-            for (; i_ < s_.size() && (s_[i_] == ' ' || s_[i_] == '\t' || s_[i_] == '\f'); ++i_) indent = s_[i_] == ' ' ? indent + 1 : s_[i_] == '\t' ? (indent / 8 + 1) * 8 : 0;
+            if (inBody_) ++indent;  // class A: x = 1
+            if (!sameLine_) indent = 0;
+            const bool inLine = sameLine_;
+            sameLine_ = inBody_ = false;
+            if (!inLine) for (; i_ < s_.size() && (s_[i_] == ' ' || s_[i_] == '\t' || s_[i_] == '\f'); ++i_) indent = s_[i_] == ' ' ? indent + 1 : s_[i_] == '\t' ? (indent / 8 + 1) * 8 : 0;
             line = line_;
             int depth = 0;
             while (i_ < s_.size()) {
@@ -41,7 +43,19 @@ public:
                     put(' ');
                 } else if (c == '"' || c == '\'') {
                     string();
+                } else if (c == ';' && depth == 0) {
+                    ++i_;
+                    sameLine_ = true;
+                    break;
                 } else {
+                    if (c == ':' && depth == 0 && s_.substr(i_, 2) != ":=" && opensBlock()) {
+                        put(c);
+                        ++i_;
+                        while (i_ < s_.size() && (s_[i_] == ' ' || s_[i_] == '\t')) ++i_;
+                        if (i_ >= s_.size() || ends() || s_[i_] == '#' || s_[i_] == '\\') continue;
+                        sameLine_ = inBody_ = true;
+                        break;
+                    }
                     if (c == '(' || c == '[' || c == '{') ++depth;
                     if ((c == ')' || c == ']' || c == '}') && depth > 0) --depth;
                     put(c);
@@ -59,9 +73,13 @@ private:
         i_ += s_[i_] == '\r' && i_ + 1 < s_.size() && s_[i_ + 1] == '\n' ? 2 : 1;
         ++line_;
     }
-    void put(char c) {
-        text += c;
-        lines.push_back(line_);
+    void put(char c) { text += c; }
+    bool opensBlock() const {
+        static const std::set<std::string> words{"class", "def", "async", "if", "elif", "else", "for", "while", "try", "except", "finally", "with", "match", "case"};
+        const auto from = std::min(text.find_first_not_of(" \t\f"), text.size());
+        auto to = from;
+        while (to < text.size() && nameChar(text[to])) ++to;
+        return words.count(text.substr(from, to - from)) > 0;
     }
     void string() {
         const char q = s_[i_];
@@ -129,6 +147,7 @@ private:
     std::string_view s_;
     std::size_t i_ = 0;
     int line_ = 1;
+    bool sameLine_ = false, inBody_ = false;  // the next statement is in the line of this one, and in its body
 };
 
 // The parts of a list between its commas, without those in brackets.
@@ -194,8 +213,9 @@ PythonFile readPython(std::string_view text) {
                 return -1;
             };
             if (first == "from") {
-                std::size_t e = 0;
-                while (e < rest.size() && (rest[e] == '.' || rest[e] == ' ' || nameChar(rest[e])) && !(rest[e] == ' ' && startsWith(std::string_view(rest).substr(e + 1), "import"))) ++e;
+                std::size_t e = std::min(rest.find_first_not_of('.'), rest.size());
+                const bool noSpace = e > 0 && startsWith(std::string_view(rest).substr(e), "import") && !nameChar(rest.size() > e + 6 ? rest[e + 6] : ' ');  // from .import a
+                while (!noSpace && e < rest.size() && (rest[e] == '.' || rest[e] == ' ' || nameChar(rest[e])) && !(rest[e] == ' ' && startsWith(std::string_view(rest).substr(e + 1), "import"))) ++e;
                 const std::string module = trim(rest.substr(0, e));
                 std::string what = trim(std::string_view(rest).substr(e));
                 if (!startsWith(what, "import")) continue;
@@ -206,17 +226,25 @@ PythonFile readPython(std::string_view text) {
                 for (const auto& x : listed(rest)) if (auto [name, as] = renamed(x); !name.empty()) f.imports.push_back({name, "", as, l.line, nested});
             } else if (first == "del") {
                 for (const auto& x : listed(rest)) if (const int n = scope(x); n >= 0 && !nested) names[static_cast<std::size_t>(n)].deleted = l.line;
-            } else if (first == "__test__" || first == "pytestmark" || startsWith(rest, ".__test__")) {
-                const auto eq = l.text.find('=');
-                if (eq == l.text.npos) continue;
-                const std::string value = trim(std::string_view(l.text).substr(eq + 1));
-                const int owner = startsWith(rest, ".") ? scope(first) : inside;
-                if (first == "pytestmark") {
+            } else if (first == "pytestmark") {
+                if (const auto eq = l.text.find('='); eq != l.text.npos) {
+                    const std::string value = trim(std::string_view(l.text).substr(eq + 1));
                     auto& to = inside < 0 ? f.marks : names[static_cast<std::size_t>(inside)].marks;
                     for (const auto& m : listed(startsWith(value, "[") || startsWith(value, "(") ? std::string_view(value).substr(1, value.size() - 2) : std::string_view(value))) to.push_back(m);
-                } else if (value == "False" && !nested) {
-                    if (owner >= 0) names[static_cast<std::size_t>(owner)].off = true;
-                    else if (!startsWith(rest, ".")) f.off = true;
+                }
+            } else if (l.text.find("__test__") != l.text.npos && !nested) {  // A.__test__ = B.__test__ = False
+                std::vector<std::string> sides{""};
+                for (const char c : l.text) if (c == '=') sides.emplace_back(); else sides.back() += c;
+                const std::string value = trim(sides.back());
+                sides.pop_back();
+                if (value != "False" && value != "True") continue;
+                for (const auto& side : sides) {
+                    const std::string to = trim(std::string_view(side).substr(0, side.find(':')));
+                    const int owner = to == "__test__" ? inside : endsWith(to, ".__test__") ? scope(to.substr(0, to.size() - 9)) : -2;
+                    if (owner >= 0) {
+                        names[static_cast<std::size_t>(owner)].off = value == "False";
+                        names[static_cast<std::size_t>(owner)].on = value == "True";
+                    } else if (to == "__test__") f.off = value == "False";
                 }
             }
             continue;

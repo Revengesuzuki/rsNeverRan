@@ -69,6 +69,7 @@ std::string readFile(const fs::path& p);              // throws CannotCheck
 void writeFile(const fs::path& p, const std::string& text);
 std::vector<std::string> splitLines(std::string_view text);
 std::string trim(std::string_view s);
+std::string toUtf8(std::string text);  // from UTF-16, if it begins with the mark of that
 std::string_view withoutByteOrderMark(std::string_view text);
 // One line of text from elsewhere, without control characters and commands for GitHub's log.
 std::string printable(std::string_view s);

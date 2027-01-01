@@ -618,7 +618,7 @@ SourceTree scanTree(const fs::path& root, const ScanOptions& options) {
     SourceTree tree;
     tree.skippedDirs = walkTree(root, options, cxxFile, [&](const fs::path& p, const std::string& rel) {
         const std::string text = readFile(p);
-        ScannedFile f = scanText(rel, text);
+        ScannedFile f = scanText(rel, toUtf8(text));
         if (!f.tests.empty()) f.hash = textHash(text);
         tree.files.emplace(rel, std::move(f));
     });

@@ -62,6 +62,27 @@ std::vector<std::string> splitLines(std::string_view text) {
     return v;
 }
 
+std::string toUtf8(std::string text) {
+    const bool big = startsWith(text, "\xFE\xFF");
+    if (!big && !startsWith(text, "\xFF\xFE")) return text;
+    std::string out;
+    const auto unit = [&](std::size_t i) { return static_cast<unsigned>(static_cast<unsigned char>(text[i + big])) | static_cast<unsigned>(static_cast<unsigned char>(text[i + !big])) << 8; };
+    const auto put = [&](unsigned byte) { out += static_cast<char>(static_cast<unsigned char>(byte)); };
+    for (std::size_t i = 2; i + 1 < text.size(); i += 2) {
+        unsigned c = unit(i);
+        if (c >= 0xD800 && c < 0xE000) {
+            const unsigned low = c < 0xDC00 && i + 3 < text.size() ? unit(i + 2) : 0;
+            if (low >= 0xDC00 && low < 0xE000) { c = 0x10000 + ((c - 0xD800) << 10) + (low - 0xDC00); i += 2; }
+            else c = 0xFFFD;
+        }
+        if (c < 0x80) put(c);
+        else if (c < 0x800) { put(0xC0 | c >> 6); put(0x80 | (c & 63)); }
+        else if (c < 0x10000) { put(0xE0 | c >> 12); put(0x80 | (c >> 6 & 63)); put(0x80 | (c & 63)); }
+        else { put(0xF0 | c >> 18); put(0x80 | (c >> 12 & 63)); put(0x80 | (c >> 6 & 63)); put(0x80 | (c & 63)); }
+    }
+    return out;
+}
+
 std::string_view withoutByteOrderMark(std::string_view text) { return text.substr(startsWith(text, "\xEF\xBB\xBF") ? 3 : 0); }
 
 std::string trim(std::string_view s) {
