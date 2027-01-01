@@ -4,6 +4,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 
 #include "pytest.h"
@@ -43,6 +44,18 @@ std::vector<std::string> parts(const std::string& s, char by) {
 // above the source have no name here.
 bool pathMatch(const std::string& pattern, const std::string& path) {
     return pattern.find('/') == pattern.npos ? fileNameMatch(pattern, baseName(path)) : fileNameMatch("*/" + pattern, "/././././" + path);
+}
+
+// A pattern of testpaths. A * stays inside one directory, and ** does not.
+bool globFits(const std::vector<std::string>& pattern, const std::vector<std::string>& path, std::size_t p = 0, std::size_t i = 0) {
+    for (; p < pattern.size(); ++p, ++i) {
+        if (pattern[p] == "**") {
+            for (; i <= path.size(); ++i) if (globFits(pattern, path, p + 1, i)) return true;
+            return false;
+        }
+        if (i == path.size() || !fileNameMatch(pattern[p], path[i])) return false;
+    }
+    return i == path.size();
 }
 
 bool nameFits(const std::vector<std::string>& options, const std::string& name) {
@@ -491,11 +504,12 @@ private:
                     if (std::any_of(strings.begin(), strings.end(), [&, d = dir](const std::string& s) { return p == s || endsWith(p, "/" + s) || (s.find('*') != s.npos && fileNameMatch(joined(d, s), p)); }))
                         return "collect_ignore in " + joined(dir, "conftest.py") + " names " + p;
         const std::string inside = s.dir.empty() || !below(m.file, s.dir) ? m.file : m.file.substr(s.dir.size() + 1);
-        auto isBelow = [&](std::string pattern) {
+        enum class As { Path, Glob, Anything };
+        auto isBelow = [&](std::string pattern, As as) {
             while (startsWith(pattern, "./")) pattern.erase(0, 2);
             while (endsWith(pattern, "/")) pattern.pop_back();
             if (pattern.empty() || pattern == ".") return true;
-            for (std::string p = inside; !p.empty(); p = dirName(p)) if (fileNameMatch(pattern, p)) return true;
+            for (std::string p = inside; !p.empty(); p = dirName(p)) if (p == pattern || (as == As::Glob && globFits(parts(pattern, '/'), parts(p, '/'))) || (as == As::Anything && fileNameMatch(pattern, p))) return true;
             return false;
         };
         for (std::size_t i = 0; i < s.options.size(); ++i) {
@@ -503,11 +517,11 @@ private:
             const std::string option = s.options[i].substr(0, eq);
             if (option != "--ignore" && option != "--ignore-glob") continue;
             const std::string value = eq != s.options[i].npos ? s.options[i].substr(eq + 1) : i + 1 < s.options.size() ? s.options[i + 1] : "";
-            if (!value.empty() && isBelow(value)) return "addopts" + in + " has " + option + "=" + value;
+            if (!value.empty() && isBelow(value, option == "--ignore" ? As::Path : As::Anything)) return "addopts" + in + " has " + option + "=" + value;
         }
         for (std::string d = dirName(inside); !d.empty(); d = dirName(d))
             for (const auto& p : s.norecurse) if (pathMatch(p, d)) return "norecursedirs " + (s.file.empty() ? "of pytest" : in.substr(1)) + " has " + p;
-        if (!s.testpaths.empty() && std::none_of(s.testpaths.begin(), s.testpaths.end(), isBelow)) {
+        if (!s.testpaths.empty() && std::none_of(s.testpaths.begin(), s.testpaths.end(), [&](const std::string& p) { return isBelow(p, As::Glob); })) {
             std::string all;
             for (const auto& p : s.testpaths) all += " " + p;
             return "testpaths" + in + " has only" + all;
@@ -522,10 +536,33 @@ private:
         return nameFits(m.settings->functions, n.name) || (n.inside >= 0 && startsWith(n.name, "test") && isUnittest({const_cast<Module*>(&m), n.inside}));
     }
 
+    // The first base that says something about __test__, if it says False.
+    std::optional<Place> offBy(const Place& p, std::set<Place>& seen, bool& said) {
+        for (const int b : at(p).bases) {
+            const Place base = classes_[static_cast<std::size_t>(b)];
+            if (said || !seen.insert(base).second) continue;
+            said = name(base).off || name(base).on;
+            if (said) return name(base).off ? std::optional(base) : std::nullopt;
+            if (const auto by = offBy(base, seen, said)) return by;
+        }
+        return std::nullopt;
+    }
+    std::string takesOff(const Place& p) {
+        if (name(p).off || name(p).on) return "";
+        std::set<Place> seen{p};
+        bool said = false;
+        const auto by = offBy(p, seen, said);
+        return by ? "class " + name(p).name + " takes __test__ = False from " + name(*by).name + (by->module == p.module ? "" : " in " + by->module->file) + ", so pytest does not collect it" : "";
+    }
+
     // Why pytest does not collect a class. Empty: it does.
     std::string refused(const Module& m, int c) {
         const Place p{const_cast<Module*>(&m), c};
         const PythonName& n = name(p);
+        const std::string other = refusedOtherwise(p, m, n);
+        return other.empty() ? takesOff(p) : other;
+    }
+    std::string refusedOtherwise(const Place& p, const Module& m, const PythonName& n) {
         if (isUnittest(p) || any(p, [](const Place& q) { return at(q).unknownBase; })) return "";
         if (!nameFits(m.settings->classes, n.name)) {
             std::string all;
@@ -535,6 +572,10 @@ private:
         std::string made;
         any(p, [&](const Place& q) {
             for (const char* f : {"__init__", "__new__"}) if (q.module->byName.count({q.def, f})) { made = std::string(f) + "()"; return true; }
+            for (const auto& d : name(q).marks) {
+                const auto [where, what] = lastPart(called(d));
+                if ((what == "dataclass" || where == "attr" || where == "attrs") && d.find("init=False") == d.npos) { made = "__init__() from @" + called(d); return true; }
+            }
             return false;
         });
         return made.empty() ? "" : "class " + n.name + " has " + made + ", so pytest does not collect it";
@@ -602,7 +643,7 @@ private:
             bool off = n.off || m.py.off, deleted = n.deleted > 0;
             int replaced = d.replacedBy;
             std::string no;
-            int derived = 0;
+            int derived = 0, derivedOutside = 0;  // children of the class, and of those around it
             for (int c = n.inside; c >= 0; c = m.py.names[static_cast<std::size_t>(c)].inside) {
                 const auto& cls = m.py.names[static_cast<std::size_t>(c)];
                 t.name = cls.name + "::" + t.name;
@@ -610,36 +651,46 @@ private:
                 deleted |= cls.deleted > 0;
                 if (replaced < 0) replaced = m.defs[static_cast<std::size_t>(c)].replacedBy;
                 if (no.empty()) no = refused(m, c);
-                derived += m.defs[static_cast<std::size_t>(c)].derived;
+                (c == n.inside ? derived : derivedOutside) += m.defs[static_cast<std::size_t>(c)].derived;
             }
             const std::string marks = marksOf(m, i);
-            const bool abstract = derived > 0 && (off || deleted || !no.empty() || !m.fits);
+            const bool abstract = derived + derivedOutside > 0 && (off || deleted || !no.empty() || !m.fits);
             // It is a test all the same if a class that pytest collects has it from here.
             const Module* heir = nullptr;
             const std::vector<Place> below = abstract && !d.ran && !d.skipped ? children(m, n.inside) : std::vector<Place>{};
-            auto rank = [](const Module& x) { return x.collected ? 2 : x.leftOut.empty() ? 1 : 0; };
-            for (const auto& p : below)
-                if (p.module->fits && !p.module->py.off && !name(p).off && name(p).deleted == 0 && refused(*p.module, p.def).empty() && (!heir || rank(*p.module) > rank(*heir))) heir = p.module;
+            auto rank = [](const Module& x) { return x.skipped ? 1 : x.collected ? 3 : x.leftOut.empty() ? 2 : 0; };
+            std::string lost;  // why no child is collected that would have it
+            for (const auto& p : below) {
+                std::vector<Place> own;
+                std::set<Place> seen;
+                inside(p, n.name, false, own, seen);
+                if (own.empty() || own.front().module != &m || own.front().def != i) continue;  // it has another one
+                if (!p.module->fits || p.module->py.off || name(p).off || name(p).deleted != 0 || !refusedOtherwise(p, *p.module, name(p)).empty()) continue;
+                if (const std::string why = takesOff(p); !why.empty()) lost = why;
+                else if (!heir || rank(*p.module) > rank(*heir)) heir = p.module;
+            }
             // Another class has a function of its own in the place of this one, which is abstract then.
-            const bool placeholder = std::any_of(below.begin(), below.end(), [&](const Place& p) { return p.module->byName.count({p.def, n.name}) > 0; });
+            const bool placeholder = !heir && std::any_of(below.begin(), below.end(), [&](const Place& p) { return p.module->byName.count({p.def, n.name}) > 0; });
             if (d.ran) { t.state = State::Runs; t.evidence = "in the results of pytest"; }
             else if (d.skipped) { t.state = State::Skipped; t.evidence = "pytest skipped it" + (d.why.empty() ? "" : ": " + d.why); }
             else if (placeholder) t.state = State::OtherName;
-            else if (heir && !off && replaced < 0) {
+            else if (heir && !n.off && replaced < 0 && heir->skipped) { t.state = State::Skipped; t.evidence = "pytest skipped the whole file " + heir->file + (heir->why.empty() ? "" : ": " + heir->why); }
+            else if (heir && !n.off && replaced < 0) {
                 t.state = heir->collected ? State::NotSelected : heir->leftOut.empty() ? State::NotRead : State::LeftOut;
                 t.evidence = heir->collected ? "a class in " + heir->file + " has it from here, but no result has it" : heir->leftOut.empty() ? "a class in " + heir->file + " has it from here, and no result names a test of that file" : heir->leftOut;
-            } else if (!m.fits && !m.collected) {
+            } else if (!lost.empty() && !n.off && replaced < 0) { t.state = State::NoClass; t.evidence = lost; }
+            else if (!m.fits && !m.collected) {
                 t.state = State::OtherName;
                 if (no.empty() && !noted && !isImported(m) && besideTests(m)) { t.evidence = names(m.settings->files); noted = true; }
             } else if (off || deleted) { t.state = State::Off; t.evidence = "it has __test__ = False or is deleted again"; }
+            else if (!m.leftOut.empty()) { t.state = State::LeftOut; t.evidence = m.leftOut; }
             else if (replaced >= 0) { t.state = State::Replaced; t.evidence = "line " + std::to_string(m.py.names[static_cast<std::size_t>(replaced)].line) + " defines " + m.py.names[static_cast<std::size_t>(replaced)].name + " again"; }
-            else if (!no.empty() && derived == 0) { t.state = State::NoClass; t.evidence = no; }
+            else if (!no.empty() && derivedOutside == 0) { t.state = State::NoClass; t.evidence = no; }
             else if (m.skipped) { t.state = State::Skipped; t.evidence = "pytest skipped the whole file" + (m.why.empty() ? "" : ": " + m.why); }
             else if (m.collected) {
                 t.state = State::NotSelected;
                 t.evidence = m.broken ? "pytest could not import the file" : because(m, marks, "other tests of the file are in the results");
-            } else if (!m.leftOut.empty()) { t.state = State::LeftOut; t.evidence = m.leftOut; }
-            else { t.state = State::NotRead; t.evidence = because(m, marks, "no result names a test of this file"); }
+            } else { t.state = State::NotRead; t.evidence = because(m, marks, "no result names a test of this file"); }
             r_.tests.push_back(std::move(t));
             r_.hashes[m.file] = m.hash;
         }

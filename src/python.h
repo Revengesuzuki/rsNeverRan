@@ -14,6 +14,7 @@ struct PythonName {
     int inside = -1;    // the class around it, as its place in the list
     bool nested = false;  // in an if, try, with or loop, so it may not be there
     bool off = false;     // __test__ = False
+    bool on = false;      // __test__ = True, which counts more than that of a base
     int deleted = 0;      // the line of del
     std::string bases;    // class: what stands in the parentheses
     std::vector<std::string> marks;  // decorators without the @, and pytestmark of a class

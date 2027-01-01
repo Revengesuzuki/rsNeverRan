@@ -36,26 +36,6 @@ std::string unescaped(std::string s) {
     return o;
 }
 
-// MSBuild writes these files in UTF-16.
-std::string utf8(const std::string& bytes) {
-    if (!startsWith(bytes, "\xff\xfe")) return bytes;
-    std::string out;
-    auto unit = [&](std::size_t i) { return static_cast<unsigned>(static_cast<unsigned char>(bytes[i])) | static_cast<unsigned>(static_cast<unsigned char>(bytes[i + 1])) << 8; };
-    auto put = [&](unsigned byte) { out += static_cast<char>(static_cast<unsigned char>(byte)); };
-    for (std::size_t i = 2; i + 1 < bytes.size(); i += 2) {
-        unsigned c = unit(i);
-        if (c >= 0xD800 && c < 0xDC00 && i + 3 < bytes.size()) {
-            c = 0x10000 + ((c - 0xD800) << 10) + (unit(i + 2) - 0xDC00);
-            i += 2;
-        }
-        if (c < 0x80) put(c);
-        else if (c < 0x800) { put(0xC0 | c >> 6); put(0x80 | (c & 63)); }
-        else if (c < 0x10000) { put(0xE0 | c >> 12); put(0x80 | (c >> 6 & 63)); put(0x80 | (c & 63)); }
-        else { put(0xF0 | c >> 18); put(0x80 | (c >> 12 & 63)); put(0x80 | (c >> 6 & 63)); put(0x80 | (c & 63)); }
-    }
-    return out;
-}
-
 struct Element {
     std::string attributes, body;
 };
@@ -279,7 +259,7 @@ private:
                 // CL.read.1.tlog, clang-cl.read.1.tlog, and with modules Microsoft.Build.CPPTasks.CL.read.1.tlog
                 if ((name.find("CL.") == name.npos && !startsWith(name, "clang")) || name.find(".read.") == name.npos) continue;
                 std::vector<std::vector<std::string>*> of;
-                for (auto& line : splitLines(utf8(readFile(f.path())))) {
+                for (auto& line : splitLines(toUtf8(readFile(f.path())))) {
                     if (line.empty() || line[0] == '#') continue;
                     if (line[0] == '^') {
                         of.clear();

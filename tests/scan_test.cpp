@@ -37,6 +37,21 @@ TEST(Scan, KeepsGoingAfterCharLiteralsAndDigitSeparators) {
     EXPECT_EQ(names("char q = '\"'; int n = 1'000'000; int h = 0xFF'FF; char e = '\\'';\nTEST(A, B) {}\n"), Names{"A.B"});
 }
 
+// Visual C++ compiles them.
+TEST(Scan, ReadsFilesInUtf16) {
+    TempDir dir;
+    const std::string text = "#include <gtest/gtest.h>\nTEST(A, B) {}\n";
+    for (const bool big : {false, true}) {
+        std::string wide = big ? "\xFE\xFF" : "\xFF\xFE";
+        for (char c : text) wide += big ? std::string(1, '\0') + c : c + std::string(1, '\0');
+        dir.write(big ? "b_test.cpp" : "a_test.cpp", wide);
+    }
+    const auto tree = scanTree(dir.path(), {});
+    EXPECT_EQ(tree.testCount(Framework::GoogleTest), 2u);
+    EXPECT_EQ(tree.files.at("b_test.cpp").tests.at(0).line, 2);
+    EXPECT_EQ(toUtf8(std::string("\xFF\xFE\x3D\xD8\x00\xDE\x3D\xD8x\0", 10)), "\xF0\x9F\x98\x80\xEF\xBF\xBDx");
+}
+
 TEST(Scan, ReadsTheFirstLineAfterAByteOrderMark) {
     const auto f = scanText("x.cpp", "\xEF\xBB\xBF#include <gtest/gtest.h>\nTEST(A, B) {}\n");
     EXPECT_EQ(f.includes, std::vector<std::string>{"gtest/gtest.h"});

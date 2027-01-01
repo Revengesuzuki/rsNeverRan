@@ -1275,7 +1275,7 @@ private:
                                                       "--benchmark-resamples", "--benchmark-confidence-interval", "--benchmark-warmup-time",
                                                       "-g", "--generator-index", "-p", "--path-filter", "--premature-exit-guard-file"};
         // The list has only the tests of its shard. Without a fixed order that is a matter of chance since version 3.9.
-        std::vector<std::string> spec, shard, fromFile;  // the last: --input-file, a file with specs
+        std::vector<std::string> spec, shard;
         bool sharded = false, fixed = false;
         bool namesAsTags = false;  // adds the tag [#file] to each test, which the spec may ask for
         for (std::size_t i = 0; i < args.size(); ++i) {
@@ -1287,15 +1287,14 @@ private:
                 shard.push_back(args[i]);
                 if (value) shard.push_back(given);
             }
-            if (key == "-f" || key == "--input-file") {
-                fromFile.push_back(args[i]);
-                if (value) fromFile.push_back(given);
+            if (key == "-f" || key == "--input-file") {  // a file with specs. It stays between the others, because the order decides
+                spec.push_back(args[i]);
+                if (value) spec.push_back(given);
             }
             if (value) ++i;
             else if (args[i] == "-#" || args[i] == "--filenames-as-tags") namesAsTags = true;
             else if (!args[i].empty() && args[i][0] != '-') spec.push_back(args[i]);
         }
-        spec.insert(spec.begin(), fromFile.begin(), fromFile.end());
         if (namesAsTags && !spec.empty()) spec.insert(spec.begin(), "-#");
         if (sharded && fixed) spec.insert(spec.begin(), shard.begin(), shard.end());
         return spec;

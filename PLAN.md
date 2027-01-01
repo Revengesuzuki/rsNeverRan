@@ -135,12 +135,7 @@ On 1 January all of the code was read once more, with new seeds from 3,020,000 o
 
 3.0.0 is out (1 January 2027).
 
-For 3.1, nothing that could cost somebody a file or give a wrong result:
-
-- A second complete reading of the code after these corrections, and long runs with new seeds.
-- A class that inherits `__test__ = False`, a dataclass, and a class with `__init__()` that has child classes get the general reason "other tests of the file are in the results". It should name the real one.
-- Python projects of other people on Windows and macOS.
-- The `git clone` line of the README was never run from a script.
+3.1.0 is the collected corrections after it (1 January 2027), see the CHANGELOG. All of the code was read once more for it. No new features are planned. What stays open is in the README under "Where it can be wrong", and two things were never tried: Python projects of other people on Windows and macOS, and the `git clone` line of the README from a script.
 
 Main versions come one after the other, 1.0.0, 2.0.0 and 3.0.0, and each brings one large new feature that somebody who uses the program notices. Corrections, audits and documentation only raise the small numbers. Before each main version:
 

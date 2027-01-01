@@ -40,11 +40,14 @@ runs:
         esac
         cd "$RUNNER_TEMP"
         tool="$RUNNER_TEMP/rsneverran"
+        # A job may use two versions of this action.
+        if [ "$(cat "$tool.from" 2>/dev/null)" != "$GITHUB_ACTION_PATH" ]; then rm -rf "$tool"; fi
         if [ ! -x "$tool/bin/rsneverran" ]; then
           # Visual Studio puts programs into a directory per configuration. Name one for both.
           { cmake -S "$GITHUB_ACTION_PATH" -B "$tool" -DRSNR_TESTS=OFF -DCMAKE_BUILD_TYPE=Release \
               -DCMAKE_RUNTIME_OUTPUT_DIRECTORY="$tool/bin" -DCMAKE_RUNTIME_OUTPUT_DIRECTORY_RELEASE="$tool/bin" &&
             cmake --build "$tool" --config Release --parallel 4; } > "$tool.log" 2>&1 || { cat "$tool.log"; exit 1; }
+          printf '%s\n' "$GITHUB_ACTION_PATH" > "$tool.from"
         fi
     - name: Run rsNeverRan
       shell: bash

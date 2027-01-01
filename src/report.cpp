@@ -234,7 +234,8 @@ Report makeReport(const ReportOptions& options) {
             for (const auto* a : {&here, &files}) {
                 const std::size_t has = a == &here ? i : first, not_ = a == &here ? first : i;
                 for (const auto& file : *a)
-                    if (!records[not_].hashes.count(file))
+                    // Two runs may call different functions tests, because they read different settings.
+                    if (!records[not_].hashes.count(file) && (!python || std::any_of(records[not_].skippedDirs.begin(), records[not_].skippedDirs.end(), [&](const std::string& d) { return startsWith(file, d + "/"); })))
                         throw CannotCheck("records " + out.jobs[first] + " and " + out.jobs[i] + " do not cover the same test files. Only " + out.jobs[has] + " has " + file + ". Record both with the same --include and --exclude");
             }
         }

@@ -1,5 +1,21 @@
 # Changes
 
+## 3.1.0 (1 January 2027)
+
+Only corrections, most of them for Python tests.
+
+- A test in a base class with `__test__ = False` was never reported, even if no child class ran it. It is now, with the file of the child.
+- A test was not reported if one child class replaces it, although another child takes it over and never ran.
+- If the file of a child class skips itself, the tests it takes from a base count as skipped and no longer fail the run.
+- Tests in a file that the settings of pytest leave out never fail the run. Those in a class that pytest does not collect, or with the same name twice, did.
+- `report` stopped with "do not cover the same test files" if two jobs ran pytest with different `python_functions`.
+- A `*` in `testpaths` stays in one directory, and a path in `--ignore` is no pattern.
+- Several statements in one line are read, as in `class TestA(Base): __test__ = False` and `import a; import b`. So are `from .import a`, `A.__test__ = B.__test__ = False` and a later `__test__ = True`.
+- The report says so if a class takes `__test__ = False` from a base, or has its `__init__()` from `@dataclass` or `attrs`. Until now it gave a general reason.
+- CTest entries that give Catch2 names and a file of names (`-f`) keep their order, which decides what it selects.
+- C++ files in UTF-16 are read if they begin with a byte order mark. They were left out without a word.
+- Two versions of the Action in one job no longer share the program of the first one.
+
 ## 3.0.0 (1 January 2027)
 
 rsNeverRan now finds [Python tests that no job ran](README.md#python-tests-that-no-job-ran). pytest reports the tests it started. It does not mention a file that no job names, a test that a later one with the same name replaces, or a class that it does not collect.

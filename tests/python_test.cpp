@@ -39,6 +39,45 @@ TEST(Python, FieldsInFieldsNeedNoStack) {
     EXPECT_EQ(names(s + "\n"), "");
 }
 
+TEST(Python, SeveralStatementsShareALine) {
+    const auto f = readPython("import a; from b import c as d; x = 1\n"
+                              "class A: __test__ = False; pytestmark = m; y = {1: 2}\n"
+                              "class B(A): pass; __test__ = True\n"
+                              "def test_a(): pass; import no\n"
+                              "if x: import e\n"
+                              "def test_b(x: int = 1): pass\n"
+                              "class C:\n"
+                              "    def test_c(self): pass; z = 1\n"
+                              "    def test_d(self): pass\n");
+    ASSERT_EQ(f.imports.size(), 3u);
+    EXPECT_EQ(f.imports[0].name + f.imports[0].module, "a");
+    EXPECT_EQ(f.imports[1].as, "d");
+    EXPECT_TRUE(f.imports[2].nested);
+    ASSERT_EQ(f.names.size(), 7u);
+    EXPECT_TRUE(f.names[0].off);
+    EXPECT_EQ(f.names[0].marks, std::vector<std::string>{"m"});
+    EXPECT_FALSE(f.names[1].off);
+    EXPECT_EQ(f.names[5].name + f.names[6].name, "test_ctest_d");
+    EXPECT_EQ(f.names[6].inside, 4);
+    EXPECT_FALSE(f.names[6].nested);
+    EXPECT_EQ(f.names[6].line, 9);
+}
+
+TEST(Python, NoSpaceIsNeededAfterTheDots) {
+    const auto f = readPython("from .import a\nfrom ..import(b, c)\nfrom .important import d\nfrom . import e\n");
+    ASSERT_EQ(f.imports.size(), 5u);
+    EXPECT_EQ(f.imports[0].module + f.imports[0].name, ".a");
+    EXPECT_EQ(f.imports[2].module + f.imports[2].name, "..c");
+    EXPECT_EQ(f.imports[3].module + f.imports[3].name, ".importantd");
+    EXPECT_EQ(f.imports[4].module + f.imports[4].name, ".e");
+}
+
+TEST(Python, TheLastWordAboutTestCounts) {
+    const auto f = readPython("class A:\n    __test__ = False\n    __test__ = True\nclass B: pass\nclass C: pass\nB.__test__ = C.__test__ = False\n__test__: bool = False\n");
+    EXPECT_FALSE(f.names[0].off);
+    EXPECT_TRUE(f.names[1].off && f.names[2].off && f.off);
+}
+
 TEST(Python, ReadsWhatDecidesOverATest) {
     const auto f = readPython("from a.b import (c as d,\n  e)\nfrom . import f\nfrom .g import *\nimport h.i as j, k\npytestmark = [m.slow, m.x(1, 2)]\n@one\n# c\n@two(\n  1)\ndef test_a(): pass\ntry:\n    from l import n\n    class A:\n        pytestmark = m.y\n        __test__ = False\n        def test_b(self): pass\nexcept E: pass\ndef test_c(): __test__ = False\ntest_a.__test__ = False\nclass B: pass\ndel B, C\n");
     std::string s;

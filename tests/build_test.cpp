@@ -1881,6 +1881,8 @@ TEST_P(OneGenerator, Catch2SpecsMeanWhatItDoesWithThem) {
     compare({"--input-file", names});
     compare({"--input-file=" + names});
     compare({"-f", names, "a two"});
+    compare({"~a two", "-f", names, "~[.]"});  // the order decides
+    compare({"~a*", "-f", names});
     for (const auto& order : std::vector<std::vector<std::string>>{{}, {"--order", "rand"}, {"--order=rand"}, {"--order", "random"}}) {
         std::vector<std::string> args{"--shard-count", "2"};
         args.insert(args.end(), order.begin(), order.end());

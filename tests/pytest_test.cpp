@@ -171,8 +171,9 @@ TEST_F(Pytest, FollowsClassesAndFunctionsFromOtherFiles) {
     dir.write("tests/base.py", "class Base:\n    def test_a(self): pass\n    def test_b(self): raise NotImplementedError\ndef test_c(): pass\ndef test_d(): pass\n");
     dir.write("tests/test_x.py", "from .base import Base as B, test_c\nimport tests.base as base\nclass TestX(B):\n    def test_b(self): pass\nclass TestY(base.Base[int], x=1): pass\n");
     dir.write("tests/test_y.py", "from tests.base import *\n");
+    // TestX brings a test_b of its own, but TestY does not.
     EXPECT_EQ(states(record(ran("tests.test_x.TestX", "test_a") + ran("tests.test_x.TestX", "test_b") + ran("tests.test_x", "test_c") + ran("tests.test_y", "test_d"))),
-              "tests/base.py:2 Base::test_a runs\ntests/base.py:3 Base::test_b other-name\ntests/base.py:4 test_c runs\ntests/base.py:5 test_d runs\ntests/test_x.py:4 TestX::test_b runs\n");
+              "tests/base.py:2 Base::test_a runs\ntests/base.py:3 Base::test_b not-selected\ntests/base.py:4 test_c runs\ntests/base.py:5 test_d runs\ntests/test_x.py:4 TestX::test_b runs\n");
     const auto r = record(ran("tests.test_x.TestY", "test_b"));
     EXPECT_EQ(states(r).substr(0, 76), "tests/base.py:2 Base::test_a not-selected\ntests/base.py:3 Base::test_b runs\n");
     EXPECT_EQ(evidence(r, "Base::test_a"), "not-selected: a class in tests/test_x.py has it from here, but no result has it");
@@ -232,6 +233,59 @@ TEST_F(Pytest, NoClassFitsAnEmptySetting) {
     dir.write("pytest.ini", "[pytest]\npython_classes =\n");
     dir.write("test_a.py", "class TestA:\n    def test_a(self): pass\ndef test_b(): pass\n");
     EXPECT_EQ(evidence(record(ran("test_a", "test_b")), "TestA::test_a"), "class-not-collected: pytest collects only children of unittest.TestCase, not a class named TestA");
+}
+
+TEST_F(Pytest, NamesWhatAClassTakesFromItsBase) {
+    dir.write("base.py", "class Base:\n    __test__ = False\n    def test_a(self): pass\n");
+    dir.write("test_a.py", "from base import Base\nimport dataclasses\nclass TestA(Base):\n    def test_b(self): pass\nclass TestB(Base):\n    __test__ = True\n    def test_c(self): pass\n"
+                           "@dataclasses.dataclass\nclass TestD:\n    def test_d(self): pass\nclass TestE:\n    def __init__(self): pass\n    def test_e(self): pass\nclass TestF(TestE): pass\n"
+                           "@dataclasses.dataclass(init=False)\nclass TestG:\n    def test_g(self): pass\n");
+    const auto r = record(ran("test_a.TestB", "test_a") + ran("test_a.TestB", "test_c") + ran("test_a.TestG", "test_g"));
+    EXPECT_EQ(evidence(r, "Base::test_a"), "runs: in the results of pytest");
+    EXPECT_EQ(evidence(r, "TestA::test_b"), "class-not-collected: class TestA takes __test__ = False from Base in base.py, so pytest does not collect it");
+    EXPECT_EQ(evidence(r, "TestD::test_d"), "class-not-collected: class TestD has __init__() from @dataclasses.dataclass, so pytest does not collect it");
+    EXPECT_EQ(evidence(r, "TestE::test_e"), "class-not-collected: class TestE has __init__(), so pytest does not collect it");
+    EXPECT_EQ(evidence(r, "TestG::test_g"), "runs: in the results of pytest");
+}
+
+TEST_F(Pytest, ABaseThatIsOffIsLostIfNoChildRanIt) {
+    dir.write("base.py", "class Base:\n    __test__ = False\n    def test_a(self): pass\n    def test_b(self): pass\nclass Mine(Base):\n    def test_b(self): pass\n");
+    dir.write("test_a.py", "from base import Base\nclass TestA(Base):\n    __test__ = True\n");
+    dir.write("test_b.py", "def test_x(): pass\n");
+    EXPECT_EQ(evidence(record(ran("test_b", "test_x")), "Base::test_a"), "not-read: a class in test_a.py has it from here, and no result names a test of that file");
+    // One child brings its own test_b, and the other has the one of the base.
+    EXPECT_EQ(evidence(record(ran("test_b", "test_x")), "Base::test_b"), "not-read: a class in test_a.py has it from here, and no result names a test of that file");
+    dir.write("test_a.py", "from base import Base\nclass TestA(Base): pass\n");
+    EXPECT_EQ(evidence(record(ran("test_b", "test_x")), "Base::test_a"), "class-not-collected: class TestA takes __test__ = False from Base in base.py, so pytest does not collect it");
+    // The file of the child skips itself.
+    dir.write("test_a.py", "from base import Base\nclass TestA(Base):\n    __test__ = True\n");
+    EXPECT_EQ(evidence(record(ran("test_b", "test_x") + "<testcase classname=\"\" name=\"test_a\"><skipped message=\"collection skipped\">('a', 1, 'Skipped: no gpu')</skipped></testcase>"), "Base::test_a"),
+              "skipped: pytest skipped the whole file test_a.py: no gpu");
+}
+
+TEST_F(Pytest, NothingInAFileThatIsLeftOutFailsTheRun) {
+    dir.write("pytest.ini", "[pytest]\ntestpaths = a* ./d\nnorecursedirs = old\n");
+    dir.write("a1/old/test_a.py", "class Helper:\n    def test_a(self): pass\ndef test_b(): pass\ndef test_b(): pass\n");
+    dir.write("a1/test_c.py", "def test_x(): pass\n");
+    dir.write("d/test_d.py", "def test_x(): pass\n");
+    EXPECT_EQ(states(record(ran("a1.test_c", "test_x") + ran("d.test_d", "test_x"))), "a1/old/test_a.py:2 Helper::test_a left-out\na1/old/test_a.py:3 test_b left-out\na1/old/test_a.py:4 test_b left-out\na1/test_c.py:1 test_x runs\nd/test_d.py:1 test_x runs\n");
+    // A star in testpaths stays in one directory, and --ignore has none at all.
+    dir.write("pytest.ini", "[pytest]\ntestpaths = a*/c **/d\naddopts = --ignore=a*\n");
+    dir.write("a1/b/c/test_e.py", "def test_x(): pass\n");
+    EXPECT_EQ(evidence(record(ran("d.test_d", "test_x")), "Helper::test_a"), "left-out: testpaths in pytest.ini has only a*/c **/d");
+    std::filesystem::remove_all(dir.path() / "a1/old");
+    std::filesystem::remove_all(dir.path() / "a1/test_c.py");
+    EXPECT_EQ(states(record(ran("d.test_d", "test_x"))), "a1/b/c/test_e.py:1 test_x left-out\nd/test_d.py:1 test_x runs\n");
+}
+
+// The settings of one directory call check_a() a test, and those of the other do not.
+TEST_F(Pytest, JobsMayReadDifferentSettings) {
+    dir.write("sub/pytest.ini", "[pytest]\npython_functions = check_\n");
+    dir.write("sub/test_a.py", "def check_a(): pass\n");
+    dir.write("test_b.py", "def test_b(): pass\n");
+    const auto top = record(ran("test_b", "test_b")), sub = record(ran("test_a", "check_a"), "sub");
+    EXPECT_EQ(report({top, sub}).findings(), 0u);
+    EXPECT_EQ(report({sub, top}).exitCode(), 0);
 }
 
 TEST_F(Pytest, AWholeFileThatSkipsItself) {
