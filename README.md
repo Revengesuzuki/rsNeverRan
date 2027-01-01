@@ -8,7 +8,7 @@ $ rsneverran record --build build --job linux -o linux.json
 recorded 3 tests, 1 of them in this build
 
 $ rsneverran report --source . linux.json
-rsNeverRan 3.0.0, 1 recorded build: linux
+rsNeverRan 3.1.0, 1 recorded build: linux
 
        3  tests in the source
        1  in at least one recorded build
@@ -71,7 +71,7 @@ $ rsneverran record --build build --job linux -o linux.json
 recorded 3 tests, 2 of them in this build. 1 more skipped itself when CTest ran them
 
 $ rsneverran report --source . --all linux.json
-rsNeverRan 3.0.0, 1 recorded build: linux
+rsNeverRan 3.1.0, 1 recorded build: linux
 
        3  tests in the source
        2  in at least one recorded build
@@ -101,7 +101,7 @@ recorded 2 tests, 2 of them in this build
 in the tests that ran, 2 of 3 lines with a check were never reached
 
 $ rsneverran report --source . --all linux.json
-rsNeverRan 3.0.0, 1 recorded build: linux
+rsNeverRan 3.1.0, 1 recorded build: linux
 
        2  tests in the source
        2  in at least one recorded build
@@ -133,7 +133,7 @@ $ rsneverran record --pytest results.xml --job linux -o linux.json
 recorded 6 tests, 2 of them in this run. 1 more skipped itself when the tests ran
 
 $ rsneverran report --source . linux.json
-rsNeverRan 3.0.0, 1 recorded run: linux
+rsNeverRan 3.1.0, 1 recorded run: linux
 
        6  tests in the source
        2  in at least one recorded run
@@ -208,7 +208,7 @@ jobs:
       - run: cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=${{ matrix.compiler }}
       - run: cmake --build build
       - run: ctest --test-dir build --output-on-failure
-      - uses: Revengesuzuki/rsNeverRan@v3.0.0
+      - uses: Revengesuzuki/rsNeverRan@v3.1.0
         with:
           command: record
           job: ${{ matrix.compiler }}
@@ -225,7 +225,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: records
-      - uses: Revengesuzuki/rsNeverRan@v3.0.0
+      - uses: Revengesuzuki/rsNeverRan@v3.1.0
         with:
           command: report
           records: records/*/rsneverran.json
@@ -235,7 +235,7 @@ For Python, `record` takes the results in place of a build:
 
 ```yaml
       - run: pytest --junitxml=results.xml
-      - uses: Revengesuzuki/rsNeverRan@v3.0.0
+      - uses: Revengesuzuki/rsNeverRan@v3.1.0
         if: ${{ !cancelled() }}
         with:
           command: record
@@ -257,7 +257,7 @@ The report prints one GitHub annotation per file and writes a table to the job s
 | The binary has the test, but CTest does not start it | yes |
 | The object was compiled, but the linker left it out | yes |
 | Python: a later test with the same name replaces it | yes |
-| Python: its class has an `__init__()` or a name that pytest does not collect | yes |
+| Python: its class has an `__init__()`, a name that pytest does not collect, or `__test__ = False` from a base | yes |
 | Python: pytest read the file, but the test is in no result, for example because of `-m` or `-k` | yes |
 | Python: no result names a test of the file | yes |
 | Python: `testpaths`, `norecursedirs`, `--ignore` in `addopts`, `collect_ignore` or `collect_ignore_glob` leaves the file out | with `--strict` |
@@ -309,7 +309,6 @@ A line that no longer matches anything is mentioned in the report.
 - Boost.Test cases that are registered by hand with `BOOST_TEST_CASE` are not seen.
 - Directories with names like `third_party` or `external`, Git submodules and directories that Git ignores are skipped. The report names them. `--include DIR` reads one anyway, and `--exclude DIR` leaves one out. Both are named relative to `--source`, and all jobs need the same ones. Without a `git` program, ignored directories are read like the rest.
 - A test file that includes no test framework may rely on a precompiled header. If nothing compiles the file, rsNeverRan judges it by the precompiled header of the tests in its directory or the ones above. If those have none, its tests are counted as "Not checked".
-- A source file in UTF-16 is not read, and nothing says so.
 - A file compiled with `DOCTEST_CONFIG_DISABLE` has no test cases. They are listed like those behind `#if`.
 
 ### Not tried
@@ -348,6 +347,7 @@ A test that does part of its work before it skips itself is listed too.
 - Where Python would look for a module is not known. If two files fit an import equally well, a test in one of them can count as run because of the other.
 - A test in which one subtest skips, or that skips while it is cleaned up, looks in the results as if it had skipped as a whole. It is listed as skipped unless it ran without that in another job.
 - If pytest stops early, because of `-x`, a crash or a timeout, the tests after that are reported. If it could not import a file and ran nothing at all, `record` refuses the results.
+- A star in `collect_ignore_glob` and any string in a `conftest.py` with `collect_ignore` count as a name of something to leave out, also if the code uses them for something else.
 - Options on the command line of pytest, such as `-c` or `-o`, are not in the results. If they change what pytest collects, the cause can be wrong. Whether a test ran does not depend on it.
 - A test function in a file whose name pytest does not collect is no test. If the file stands next to test files and nothing imports it, there is a note.
 - Virtual environments, hidden directories, `node_modules` and what Git ignores are not read.
