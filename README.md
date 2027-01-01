@@ -309,6 +309,7 @@ A line that no longer matches anything is mentioned in the report.
 - Boost.Test cases that are registered by hand with `BOOST_TEST_CASE` are not seen.
 - Directories with names like `third_party` or `external`, Git submodules and directories that Git ignores are skipped. The report names them. `--include DIR` reads one anyway, and `--exclude DIR` leaves one out. Both are named relative to `--source`, and all jobs need the same ones. Without a `git` program, ignored directories are read like the rest.
 - A test file that includes no test framework may rely on a precompiled header. If nothing compiles the file, rsNeverRan judges it by the precompiled header of the tests in its directory or the ones above. If those have none, its tests are counted as "Not checked".
+- A source file in UTF-16 is read only if it begins with a byte order mark.
 - A file compiled with `DOCTEST_CONFIG_DISABLE` has no test cases. They are listed like those behind `#if`.
 
 ### Not tried
